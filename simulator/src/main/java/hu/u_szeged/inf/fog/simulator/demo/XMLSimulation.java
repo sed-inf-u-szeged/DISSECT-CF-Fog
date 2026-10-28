@@ -1,5 +1,6 @@
 package hu.u_szeged.inf.fog.simulator.demo;
-
+import hu.u_szeged.inf.fog.simulator.node.ComputingAppliance;
+import hu.u_szeged.inf.fog.simulator.util.EnergyDataCollector;
 import hu.mta.sztaki.lpds.cloud.simulator.Timed;
 import hu.u_szeged.inf.fog.simulator.iot.Device;
 import hu.u_szeged.inf.fog.simulator.util.MapVisualiser;
@@ -24,7 +25,7 @@ public class XMLSimulation {
 
         String instancefile = ScenarioBase.resourcePath + "XML_examples/instances.xml";
         String appliancefile = ScenarioBase.resourcePath + "XML_examples/applications.xml";
-        String devicefile = ScenarioBase.resourcePath + "XML_examples/devices.xml";
+        String devicefile = ScenarioBase.resourcePath + "XML_examples/devices_distance.xml";
 
         Map<String, String> iaasMapper = new HashMap<String, String>();
         iaasMapper.put("LPDS_original", cloudfile);
@@ -33,6 +34,9 @@ public class XMLSimulation {
 
         InstanceXmlModel.loadInstanceXml(instancefile);
         ApplianceXmlModel.loadApplianceXml(appliancefile, iaasMapper);
+	for (ComputingAppliance ca : ComputingAppliance.getAllComputingAppliances()) {
+    	    new EnergyDataCollector(ca.name, ca.iaas, true);
+	}
         DeviceXmlModel.loadDeviceXml(devicefile);
 
         long starttime = System.nanoTime();
