@@ -1,7 +1,7 @@
 package hu.u_szeged.inf.fog.simulator.agent;
 
-import java.util.ArrayList;
-import java.util.List;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import java.util.*;
 
 public class AgentApplication {
     
@@ -19,12 +19,13 @@ public class AgentApplication {
     public static class Resource {
         
         public String name;
-        public Integer cpu;
+        public Double cpu;
         public Long memory;
         public Integer instances;
         public String provider;
         public String location;
         public Long size;
+        public Boolean edge;
         
         public double getTotalReqCpu() {
             if (cpu != null) {
@@ -35,7 +36,7 @@ public class AgentApplication {
 
         public String toString() {
             return "Resource [name=" + name + ", cpu=" + cpu + ", memory=" + memory + ", instances=" + instances
-                    + ", provider=" + provider + ", location=" + location + ", size=" + size + "]";
+                    + ", provider=" + provider + ", location=" + location + ", size=" + size + ", edge=" + edge + "]";
         } 
     }
 
@@ -55,10 +56,9 @@ public class AgentApplication {
     public List<Mapping> mapping;
 
     public List<Offer> offers;
-    
     public int winningOffer;
     
-    protected int bcastCounter;
+    protected int agentsNotifiedCounter;
     
     public double deploymentTime;
     
@@ -69,12 +69,19 @@ public class AgentApplication {
     public double latencyPriority;
     
     public double bandwidthPriority;
+    
+    public HashMap<String, Number> configuration;
         
     public static List<AgentApplication> agentApplications = new ArrayList<>();
+    @JsonIgnore
+    public Set<ResourceAgent> networkingAgents;
+    @JsonIgnore
+    public int broadcastCount = 0;
 
     public AgentApplication() {
         this.offers = new ArrayList<>();
         agentApplications.add(this);
+        networkingAgents = new HashSet<>(ResourceAgent.resourceAgents);
     }
         
     public String toString() {

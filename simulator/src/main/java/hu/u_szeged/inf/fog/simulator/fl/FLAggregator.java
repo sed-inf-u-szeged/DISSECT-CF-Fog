@@ -461,6 +461,33 @@ public class FLAggregator {
              }
          }
      }
+     
+     // Full server-backed constructor so the aggregator has an IaaS to meter
+     public FLAggregator(String id,
+                         String cloudfile,
+                         GeoLocation location,
+                         int locationCost,
+                         double[] initialWeights) {
+         super(cloudfile, id, location, locationCost);
+         this.id = id;
+         this.serverRepo = resolveIaaSRepoForAggregator();
+         if (initialWeights != null && initialWeights.length > 0) {
+             this.globalModel = initialWeights.clone();
+         } else {
+             this.globalModel = new double[3];
+             for (int i = 0; i < globalModel.length; i++) {
+                 globalModel[i] = rng.nextGaussian() * DEFAULT_INIT_STD;
+             }
+         }
+     }
+
+     // Convenience overload if caller wants random init
+     public FLAggregator(String id,
+                         String cloudfile,
+                         GeoLocation location,
+                         int locationCost) {
+         this(id, cloudfile, location, locationCost, null);
+     }
 
      // Convenience overload if caller wants random init
      public FLAggregator(String id,
@@ -1257,6 +1284,72 @@ public class FLAggregator {
      // as part of the LOW-3 extraction. Call site at the bottom of onFinalEvaluationComplete().
 
 
+     // Allow demos to redirect outputs
+     public void setExportPaths(String csvPath, String pngPath) {
+         if (csvPath != null && !csvPath.isEmpty()) this.exportCsvPath = csvPath;
+         if (pngPath != null && !pngPath.isEmpty()) this.exportPngPath = pngPath;
+     }
+     
+     public void setEnergyExportPaths(String csvPath, String pngPath) {
+         if (csvPath != null && !csvPath.isEmpty()) this.exportEnergyCsvPath = csvPath;
+         if (pngPath != null && !pngPath.isEmpty()) this.exportEnergyPngPath = pngPath;
+     }
+     
+     // FL-Energy - Initialize a lightweight repository to meter network/storage energy
+     private static Repository initServerRepo(String id) {
+         java.util.EnumMap<PowerTransitionGenerator.PowerStateKind, java.util.Map<String, PowerState>> tr =
+                 PowerTransitionGenerator.generateTransitions(0.065, 1.475, 2.0, 1, 2);
+         java.util.Map<String, PowerState> diskStates = tr.get(PowerTransitionGenerator.PowerStateKind.storage);
+         java.util.Map<String, PowerState> netStates  = tr.get(PowerTransitionGenerator.PowerStateKind.network);
+         java.util.HashMap<String, Integer> lat = new java.util.HashMap<>();
+         return new Repository(
+                 4_294_967_296L,                 // 4 GB
+                 "fl-agg-repo-" + id,
+                 3_250_000L, 3_250_000L,         // maxInBW, maxOutBW (bytes/tick)
+                 3_250_000L,                     // diskBW (bytes/tick)
+                 lat,
+                 diskStates,
+                 netStates
+         );
+     }
+     
+     private Repository resolveIaaSRepoForAggregator() {
+         try {
+             if (this.iaas != null && this.iaas.repositories != null && !this.iaas.repositories.isEmpty()) {
+                 String override = System.getProperty("fl.serverRepoId", "").trim();
+                 String preferred = override.isEmpty() ? ("ceph-" + this.id) : override;
+
+                 Repository exact = null;
+                 for (Repository r : this.iaas.repositories) {
+                     String rid = safeRepoName(r);
+                     if (preferred.equals(rid)) { exact = r; break; }
+                 }
+                 if (exact != null) {
+                     System.out.println("Aggregator " + id + ": using IaaS repository '" + safeRepoName(exact) + "'.");
+                     return exact;
+                 }
+
+                 // As a secondary heuristic, try any repo that starts with "ceph-" if available
+                 for (Repository r : this.iaas.repositories) {
+                     String rid = safeRepoName(r);
+                     if (rid != null && rid.startsWith("ceph-")) {
+                         System.out.println("Aggregator " + id + ": preferred repo '" + preferred + "' not found; using '" + rid + "'.");
+                         return r;
+                     }
+                 }
+
+                 // Fallback to first
+                 Repository first = this.iaas.repositories.get(0);
+                 System.out.println("Aggregator " + id + ": preferred repo '" + preferred + "' not found; falling back to first ('" + safeRepoName(first) + "').");
+                 return first;
+             }
+         } catch (Throwable t) {
+             System.out.println("Aggregator " + id + ": repository resolution failed (" + t.getMessage() + "), falling back to local repo.");
+         }
+         // No IaaS: use a local lightweight repo
+         return initServerRepo(this.id);
+     }
+     
      // Allow demos to redirect outputs
      public void setExportPaths(String csvPath, String pngPath) {
          if (csvPath != null && !csvPath.isEmpty()) this.exportCsvPath = csvPath;

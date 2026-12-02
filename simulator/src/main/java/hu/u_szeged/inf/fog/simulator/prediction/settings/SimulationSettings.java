@@ -2,13 +2,12 @@ package hu.u_szeged.inf.fog.simulator.prediction.settings;
 
 import hu.u_szeged.inf.fog.simulator.prediction.PredictionLogger;
 import hu.u_szeged.inf.fog.simulator.prediction.TableBuilder;
+import hu.u_szeged.inf.fog.simulator.prediction.parser.JsonParser;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.List;
-
-import hu.u_szeged.inf.fog.simulator.prediction.parser.JsonParser;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -56,7 +55,8 @@ public class SimulationSettings {
             table.addRow("Smoothing", predictionSetting.getPredictionSettings().getSmoothing().getWindowSize()
                     + ", " + predictionSetting.getPredictionSettings().getSmoothing().getPolynomialDegree());
             table.addRow("Best prediction", predictionSetting.getBestPredictor());
-            table.addRow("Average sum of error metrics", predictionSetting.getSumOfErrorMetrics() / predictionSetting.getNumberOfPredictions());
+            table.addRow("Average sum of error metrics", 
+                predictionSetting.getSumOfErrorMetrics() / predictionSetting.getNumberOfPredictions());
             table.addRow("Number of predictions", predictionSetting.getNumberOfPredictions());
             System.out.println(table);
         }
