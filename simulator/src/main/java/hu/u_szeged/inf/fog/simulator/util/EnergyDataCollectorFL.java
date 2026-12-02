@@ -1,6 +1,8 @@
 package hu.u_szeged.inf.fog.simulator.util;
 
 import hu.mta.sztaki.lpds.cloud.simulator.Timed;
+import hu.mta.sztaki.lpds.cloud.simulator.energy.AggregatedEnergyMeter;
+import hu.mta.sztaki.lpds.cloud.simulator.energy.EnergyMeter;
 import hu.mta.sztaki.lpds.cloud.simulator.energy.specialized.IaaSEnergyMeter;
 import hu.mta.sztaki.lpds.cloud.simulator.energy.specialized.PhysicalMachineEnergyMeter;
 import hu.mta.sztaki.lpds.cloud.simulator.iaas.IaaSService;
@@ -108,7 +110,98 @@ public class EnergyDataCollectorFL extends Timed {
         return REGISTRY.get(pm);
     }
 
-    
+    /**
+     * Forces the underlying DISSECT-CF energy meter to sample <i>now</i> (at the
+     * current simulation fire count), bypassing the {@link #FREQ_TICKS} sampling
+     * cadence, and refreshes the cached {@link #energyConsumption} field with the
+     * result. Returns the live consumption in mJ (same units as the cached field).
+     *
+     * Why this exists: the cached field is updated only when this collector's own
+     * {@link #tick(long)} fires, i.e. every {@code FREQ_TICKS} ticks (default 60 s).
+     * FL rounds are typically much shorter than 60 s, so per-round energy deltas
+     * computed by the aggregator from the cached field would silently come out as
+     * zero. Calling this method at both endpoints of a round lets the aggregator
+     * compute a real per-round delta.
+     *
+     * Implementation note: both {@link PhysicalMachineEnergyMeter} and
+     * {@link IaaSEnergyMeter} extend {@link AggregatedEnergyMeter}, whose own
+     * {@code tick(long)} is an explicit no-op — the actual accumulation happens
+     * in the leaf {@code DirectEnergyMeter}s inside its {@code supervised} list
+     * (IaaS aggregates PMs, which aggregate per-spreader leaves). We therefore
+     * recurse down the supervision tree and tick each leaf at the current sim
+     * time, then read {@code getTotalConsumption()} which sums the now-refreshed
+     * children on demand.
+     *
+     * Safety: this uses the same pattern that {@link
+     * hu.mta.sztaki.lpds.cloud.simulator.energy.EnergyMeter#stopMeter()} uses to
+     * force a final sample before unsubscribing — the leaf's own {@code tick} is
+     * a no-op when {@code fires == lastMetered}, so repeated calls within the same
+     * fire count do not double-count, and naturally-scheduled ticks fire after
+     * ours with no interference (they compute their delta from the newly-updated
+     * {@code lastMetered}).
+     */
+    public double forceSample() {
+        long now = Timed.getFireCount();
+        double total = 0.0;
+        if (pmEnergyMeter != null) {
+            forceTickLeaves(pmEnergyMeter, now);
+            total = pmEnergyMeter.getTotalConsumption();
+        } else if (iaasEnergyMeter != null) {
+            forceTickLeaves(iaasEnergyMeter, now);
+            total = iaasEnergyMeter.getTotalConsumption();
+        }
+        energyConsumption = total;
+        return total;
+    }
+
+    /**
+     * Recursively walks an {@link AggregatedEnergyMeter}'s supervised tree and
+     * ticks the leaf {@code DirectEnergyMeter}s. Aggregator-level {@code tick}s
+     * are no-ops, so calling tick on an aggregator achieves nothing — only the
+     * leaves actually accumulate.
+     */
+    private static void forceTickLeaves(EnergyMeter meter, long now) {
+        if (meter instanceof AggregatedEnergyMeter) {
+            for (EnergyMeter child : ((AggregatedEnergyMeter) meter).supervised) {
+                forceTickLeaves(child, now);
+            }
+        } else {
+            meter.tick(now);
+        }
+    }
+
+    /**
+     * Releases the Timed subscription and the underlying energy meters, and drops
+     * this collector from the static lookup registry. Idempotent: safe to call twice.
+     * READINGS are preserved so {@link #writeToFile(String)} can still export them
+     * after stopping.
+     */
+    public void stop() {
+        unsubscribe();
+        if (pmEnergyMeter != null) {
+            pmEnergyMeter.stopMeter();
+        }
+        if (iaasEnergyMeter != null) {
+            iaasEnergyMeter.stopMeter();
+        }
+        REGISTRY.values().remove(this);
+        ALL.remove(this);
+    }
+
+    /**
+     * Stops every live collector and clears all static state (registry, instance
+     * list, and readings). Intended for test isolation and repeated runs in one JVM.
+     */
+    public static void clearAll() {
+        for (EnergyDataCollectorFL c : new ArrayList<>(ALL)) {
+            c.stop();
+        }
+        ALL.clear();
+        REGISTRY.clear();
+        READINGS.clear();
+    }
+
+
     // Export
     public static void writeToFile(String resultDirectory) {
         try {

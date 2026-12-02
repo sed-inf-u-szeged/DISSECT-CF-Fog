@@ -35,7 +35,8 @@
                 capacity="5000000000000" 
                 inBW="1250000" 
                 outBW="1250000" 
-                diskBW="500000"> <powerstates kind="storage">
+                diskBW="500000"> 
+        <powerstates kind="storage">
             <power model="hu.mta.sztaki.lpds.cloud.simulator.energy.powermodelling.LinearConsumptionModel" 
                    idle="20" max="35" inState="default"/>
             <power model="hu.mta.sztaki.lpds.cloud.simulator.energy.powermodelling.ConstantConsumptionModel" 
@@ -48,10 +49,10 @@
                    idle="0" max="0" inState="OFF"/>
         </powerstates>
 
-        <latency towards="repo-worker-cloud-1" value="5"/>
-        <latency towards="repo-worker-cloud-2" value="5"/>
-        <latency towards="repo-worker-cloud-3" value="5"/>
-        <latency towards="repo-worker-cloud-4" value="5"/>
+        <latency towards="repo-worker-cloud-1" value="10"/>
+        <latency towards="repo-worker-cloud-2" value="12"/>
+        <latency towards="repo-worker-cloud-3" value="11"/>
+        <latency towards="repo-worker-cloud-4" value="10"/>
         <latency towards="repo-worker-cloud-5" value="8"/>
         
         <latency towards="repo-worker-rpi-1" value="25"/>

@@ -8,6 +8,7 @@ import hu.mta.sztaki.lpds.cloud.simulator.iaas.PhysicalMachine;
 import hu.u_szeged.inf.fog.simulator.fl.FLOrchestrator;
 import hu.u_szeged.inf.fog.simulator.fl.FLAggregator;
 import hu.u_szeged.inf.fog.simulator.fl.FLEdgeDevice;
+import hu.u_szeged.inf.fog.simulator.fl.FLTelemetry;
 import hu.u_szeged.inf.fog.simulator.iot.mobility.GeoLocation;
 import hu.u_szeged.inf.fog.simulator.iot.mobility.RandomWalkMobilityStrategy;
 import hu.u_szeged.inf.fog.simulator.iot.strategy.RandomDeviceStrategy;
@@ -92,6 +93,16 @@ public class FLSimulationExample {
             } catch (Throwable t) {
                 System.out.println("EnergyDataCollectorFL: failed to write results: " + t.getMessage());
             }
+            // Plot the time-series energy.csv (one row per 60 s sampling tick, cumulative
+            // kWh per collector — aggregator + each device PM). Complements fl_energy.png
+            // (per-round deltas) with a wall-clock view of energy growth.
+            FLTelemetry.plotEnergyTimeseries(
+                    ScenarioBase.resultDirectory + java.io.File.separator + "energy.csv",
+                    ScenarioBase.resultDirectory + java.io.File.separator + "energy.png",
+                    "FL-Aggregator-1");
+            // HIGH-2 follow-up: release native meters and clear static state so repeated
+            // runs in the same JVM (parameter sweeps, test suites) don't leak meters.
+            EnergyDataCollectorFL.clearAll();
             System.out.println("FL finished – end-of-run callback. Exiting.");
             System.out.flush();
             System.err.flush();

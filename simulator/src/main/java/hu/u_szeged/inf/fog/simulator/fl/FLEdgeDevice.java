@@ -78,6 +78,19 @@ public class FLEdgeDevice extends EdgeDevice {
               mobilityStrategy, deviceStrategy, localMachine,
               instructionPerByte, latency, pathLogging);
 
+        if (bandwidth <= 0L) {
+            throw new IllegalArgumentException(
+                    "FLEdgeDevice: bandwidth must be > 0 (bytes/tick), got " + bandwidth);
+        }
+        if (throughput <= 0.0 || Double.isNaN(throughput)) {
+            throw new IllegalArgumentException(
+                    "FLEdgeDevice: throughput must be > 0 (instructions/tick), got " + throughput);
+        }
+        if (instructionPerByte <= 0.0 || Double.isNaN(instructionPerByte)) {
+            throw new IllegalArgumentException(
+                    "FLEdgeDevice: instructionPerByte must be > 0, got " + instructionPerByte);
+        }
+
         this.instructionPerByte = instructionPerByte;
         this.fileSize           = fileSize;
         this.localMachine       = localMachine;

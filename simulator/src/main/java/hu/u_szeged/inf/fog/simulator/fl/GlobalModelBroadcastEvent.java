@@ -8,7 +8,6 @@ import hu.mta.sztaki.lpds.cloud.simulator.iaas.resourcemodel.ConsumptionEventAda
 import hu.mta.sztaki.lpds.cloud.simulator.iaas.PhysicalMachine;
 import hu.mta.sztaki.lpds.cloud.simulator.iaas.VirtualMachine;                       // [FL-VM] NEW
 import hu.mta.sztaki.lpds.cloud.simulator.iaas.resourcemodel.ResourceConsumption;   // [FL-VM] NEW
-import java.lang.reflect.Method;  
 
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -21,10 +20,23 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * Compute delay model:
  * The local training compute delay is estimated as:
- *  
+ *
  *   compDelay = ceil(epochMultiplier * instrPerByte * fileSize / throughput)
- *  
+ *
  * where {@code epochMultiplier} scales compute time only (e.g., to emulate multiple epochs).
+ *
+ * <b>Analytic timing + native energy — deliberate dual path.</b><br>
+ * The analytic {@code compDelay} above is the <i>only</i> trigger used to schedule
+ * the subsequent {@link LocalTrainingEvent}. In addition, when the aggregator's
+ * native-transfer metering is enabled, {@link #tryScheduleCpuWorkViaVm} submits a
+ * real CPU task to the device's VM (or falls back to {@link #tryScheduleCpuWork}
+ * on the {@link PhysicalMachine}) <i>solely</i> so the simulator's energy meters
+ * observe the work; the task's {@code ConsumptionEventAdapter#conComplete}
+ * callback is a no-op. FL training time is therefore independent of actual VM
+ * contention or scheduling state — this is a known abstraction (chosen for
+ * tractability and reproducibility), not an integration bug. To rewire FL so it
+ * participates in simulator contention, move the {@link LocalTrainingEvent}
+ * construction inside the {@code conComplete} callback below.
  *
  * Units >
  * Time: ticks; sizes: bytes.
@@ -118,33 +130,20 @@ public class GlobalModelBroadcastEvent extends DeferredEvent {
         }
     }
 
-    // start a native CPU task on the device’s PhysicalMachine (fallback).
-    // Looks for a method named like *compute*/ *process* with signature
-    //   (long|double instructions, ConsumptionEventAdapter cb).
-    // On success, calls onComplete when the task finishes.
+    // start a native CPU task on the device's PhysicalMachine (fallback).
+    // Bound directly to {@link PhysicalMachine#compute(long, ConsumptionEventAdapter)} —
+    // any future rename in DISSECT-CF will fail at compile time instead of at runtime
+    // (which the old reflection-based lookup did not).
     private boolean tryScheduleCpuWork(PhysicalMachine pm, long instructions, Runnable onComplete) {
         try {
-            for (Method m : pm.getClass().getMethods()) {
-                String n = m.getName().toLowerCase();
-                Class<?>[] p = m.getParameterTypes();
-                boolean nameOk = n.contains("compute") || n.contains("process");
-                boolean sigOk  = p.length == 2 &&
-                                 ((p[0] == long.class || p[0] == double.class) &&
-                                  ConsumptionEventAdapter.class.isAssignableFrom(p[1]));
-                if (nameOk && sigOk) {
-                    ConsumptionEventAdapter cb = new ConsumptionEventAdapter() {
-                        @Override public void conComplete() { onComplete.run(); }
-                    };
-                    //Invoke native CPU task
-                    if (p[0] == long.class)  m.invoke(pm, instructions, cb);
-                    else                     m.invoke(pm, (double) instructions, cb);
-                    return true;
-                }
-            }
+            pm.compute(instructions, new ConsumptionEventAdapter() {
+                @Override public void conComplete() { onComplete.run(); }
+            });
+            return true;
         } catch (Throwable t) {
             System.out.println("GlobalModelBroadcastEvent: native CPU scheduling failed – " + t.getMessage());
+            return false;
         }
-        return false;
     }
     
     // Throttle “no-path” logs to once per (srvId,devId)
