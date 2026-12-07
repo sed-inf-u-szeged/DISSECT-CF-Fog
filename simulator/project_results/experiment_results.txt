@@ -1,0 +1,456 @@
+# DISSECT-CF-Fog Project – Experimental Results
+
+## 1. Project Implementation
+
+**New algorithm:** MultiCriteriaDeviceStrategy
+
+**Implementation file:**
+`src/main/java/hu/u_szeged/inf/fog/simulator/iot/strategy/MultiCriteriaDeviceStrategy.java`
+
+**Integration file:**
+`src/main/java/hu/u_szeged/inf/fog/simulator/util/xml/DeviceXmlModel.java`
+
+The new strategy extends `DeviceStrategy` and implements `findApplication()`.
+
+It evaluates available applications using three criteria:
+
+1. **Distance:** Geographic distance between the IoT device and the computing appliance.
+2. **Load:** Allocated CPU capacity as a percentage of the appliance's total running CPU capacity.
+3. **Cost:** Application instance price per tick (`pricePerTick`).
+
+The three criteria are normalized using min-max normalization. A weighted score is calculated for each available application, and the application with the lowest score is selected.
+
+If no suitable application is available, the strategy sets the chosen application to null and refreshes the device's mobility state.
+
+## 2. Experimental Environment
+
+**Simulator:** DISSECT-CF-Fog
+
+**Simulation class:** `XMLSimulation.java`
+
+**Simulation duration:** 24 minutes
+
+**Number of IoT devices:** 10
+
+**Infrastructure:** One cloud appliance (`cloud1`) and one fog appliance (`fog1`).
+
+**Workload:** 9,500 bytes of generated data in the reported experiments.
+
+**Application configuration:** `applications_cost_experiment.xml`
+
+**Instance configuration:** `instances_cost_experiment.xml`
+
+The experimental instance prices were configured as follows:
+
+| Instance | Price per tick |
+|---|---:|
+| a1.large.cheap (cloud) | 0.102 |
+| a1.large (fog) | 0.204 |
+
+Both instances use the same configured RAM, CPU, processing power, startup process, and disk requirements. The prices are experimental values used to create a two-to-one cost difference, not claims about actual cloud-provider prices.
+
+**Device configuration:** `devices_multicriteria.xml` for Multi-Criteria experiments. The Distance-Based baseline used `devices_distance.xml`.
+
+## 3. Experiment 1 – Comparison of Placement Strategies
+
+### 3.1 Distance-Based Strategy
+
+**Purpose:** Establish a baseline using geographic distance for device-to-application selection.
+
+| Metric | Result |
+|---|---:|
+| Cloud devices | 0 |
+| Fog devices | 10 |
+| Cloud data processed | 0 bytes |
+| Fog data processed | 9,500 bytes |
+| Total tasks | 19 |
+| Total VMs | 2 |
+| Total application cost | $281,520 |
+| Node energy consumption | 0.24556 kWh |
+| Device energy consumption | 0.00017321 kWh |
+| Messages | 190 |
+| Simulation duration | 24 minutes |
+
+### 3.2 Multi-Criteria Strategy – Balanced Weights
+
+**Weights:**
+- Distance: 0.4
+- Load: 0.3
+- Cost: 0.3
+
+| Metric | Result |
+|---|---:|
+| Cloud devices | 9 |
+| Fog devices | 1 |
+| Cloud data processed | 7,150 bytes |
+| Fog data processed | 2,350 bytes |
+| Total tasks | 15 |
+| Total VMs | 4 |
+| Cloud application cost | $159,120 |
+| Fog application cost | $306,000 |
+| Total application cost | $465,120 |
+| Node energy consumption | 0.23939 kWh |
+| Device energy consumption | 0.00016945 kWh |
+| Messages | 190 |
+| Simulation duration | 24 minutes |
+
+**Observation:** The balanced strategy distributed devices between cloud and fog, unlike the Distance-Based strategy, which selected only fog.
+
+### 3.3 Initial Observations
+
+The Distance-Based strategy favored the geographically closer fog appliance. The balanced Multi-Criteria configuration distributed devices between the two appliances, demonstrating that cost and load can influence selection alongside distance.
+
+The balanced run processed 15 tasks, compared with 19 in the Distance-Based run. Therefore, the raw total costs cannot be interpreted as a direct cost-efficiency comparison without further investigation.
+
+## 4. Experiment 2 – Application Price Sensitivity
+
+**Purpose:** Investigate how the application price affects placement decisions.
+
+The cloud instance was configured with a price of 0.102 per tick, while the fog instance was configured with a price of 0.204 per tick.
+
+### Distance-Based result
+
+| Metric | Result |
+|---|---:|
+| Cloud devices | 0 |
+| Fog devices | 10 |
+| Total cost | $281,520 |
+| Total tasks | 19 |
+
+**Observation:** The Distance-Based strategy continued to select fog despite its higher configured application price. This is consistent with a strategy based on geographic distance rather than application cost.
+
+### Cost-focused Multi-Criteria result
+
+Weights:
+- Distance: 0.2
+- Load: 0.2
+- Cost: 0.6
+
+| Metric | Result |
+|---|---:|
+| Cloud devices | 10 |
+| Fog devices | 0 |
+| Cloud data processed | 9,500 bytes |
+| Total tasks | 19 |
+| Total VMs | 2 |
+| Total application cost | $140,760 |
+| Node energy consumption | 0.23996 kWh |
+| Device energy consumption | 0.00017035 kWh |
+| Messages | 190 |
+| Simulation duration | 24 minutes |
+
+**Observation:** The cost-focused configuration selected the cheaper cloud appliance for all devices.
+
+## 5. Experiment 3 – Weight Sensitivity Analysis
+
+**Purpose:** Investigate how different criterion weights influence application selection.
+
+The same three criteria were used, but their relative importance was changed.
+
+| Configuration | Distance weight | Load weight | Cost weight | Cloud devices | Fog devices | Total cost |
+|---|---:|---:|---:|---:|---:|---:|
+| Distance-focused | 0.7 | 0.2 | 0.1 | 0 | 10 | $281,520 |
+| Balanced | 0.4 | 0.3 | 0.3 | 9 | 1 | $465,120 |
+| Cost-focused | 0.2 | 0.2 | 0.6 | 10 | 0 | $140,760 |
+
+### Distance-focused configuration
+
+The distance-focused configuration selected fog for all 10 devices.
+
+### Balanced configuration
+
+The balanced configuration selected cloud for 9 devices and fog for 1 device.
+
+### Cost-focused configuration
+
+The cost-focused configuration selected cloud for all 10 devices.
+
+**Main observation:** Changing the weights changed the placement decisions. Increasing the distance weight favored fog, while increasing the cost weight favored cloud.
+
+## 6. Overall Findings
+
+The experiments demonstrate that:
+
+1. The new Multi-Criteria strategy successfully integrates into the DISSECT-CF-Fog simulator.
+2. It considers distance, allocated CPU load, and application price.
+3. It uses normalized values to combine criteria with different measurement scales.
+4. Different weights produce different device placement decisions.
+5. The strategy can select cloud or fog appliances depending on the configured criteria.
+6. The Distance-Based baseline does not respond to the configured application price in the same way as the Multi-Criteria strategy.
+
+## 7. Limitations and Further Validation
+
+The current results are initial simulation observations. Before making final performance claims, the following should be investigated:
+
+- Why the balanced configuration completed 15 tasks while the other configurations completed 19.
+- Whether repeated runs with identical configurations produce consistent results.
+- Whether cost comparisons remain similar when normalized by completed tasks or processed data.
+- How placement decisions change under different workloads and infrastructure configurations.
+- Whether the allocated CPU load criterion meaningfully changes decisions under different appliance loads.
+
+The reported application costs use experimental simulator prices and should not be interpreted as real cloud-provider prices.
+
+## 8. AI Assistance Disclosure – To Complete for Submission
+
+Document the AI tools used during the project, including:
+- Tool and model names/versions.
+- Relevant prompts or prompt summaries.
+- Which implementation, debugging, experimental planning, and documentation tasks involved AI assistance.
+- Which parts were independently implemented, checked, and validated by the student.
+
+## 9. Final Controlled Comparison – Random Device Strategy
+
+**Strategy:** RandomDeviceStrategy
+
+**Configuration:** devices_random.xml
+
+**Infrastructure:** applications_cost_experiment.xml and instances_cost_experiment.xml
+
+| Metric | Cloud | Fog |
+|---|---:|---:|
+| Connected devices | 3 | 7 |
+| Data processed | 4,550 bytes | 4,950 bytes |
+| Tasks reported by application VMs | 19 | 17 |
+| VMs | 2 | 2 |
+| Application cost | $140,760 | $257,040 |
+| Energy consumption | 0.11767 kWh | 0.12314 kWh |
+
+**Overall results:**
+- Total cost: $397,800
+- Node energy: 0.24081 kWh
+- Device energy: 0.00016961 kWh
+- Total tasks reported by simulator: 36
+- Total processed data: 9,500 bytes
+- Messages: 190
+- Simulation duration: 24 minutes
+
+**Observation:** RandomDeviceStrategy distributed devices between cloud and fog without considering application price or geographic distance as explicit selection criteria.
+## 10. Final Controlled Comparison – Distance-Based Device Strategy
+
+**Strategy:** DistanceBasedDeviceStrategy
+
+**Configuration:** devices_distance.xml
+
+**Infrastructure:** applications_cost_experiment.xml and instances_cost_experiment.xml
+
+| Metric | Cloud | Fog |
+|---|---:|---:|
+| Connected devices | 0 | 10 |
+| Data processed | 0 bytes | 9,500 bytes |
+| Tasks | 0 | 19 |
+| VMs | 0 | 2 |
+| Application cost | $0 | $281,520 |
+| Energy consumption | 0.12211 kWh | 0.12345 kWh |
+
+**Overall results:**
+- Total cost: $281,520
+- Node energy: 0.24556 kWh
+- Device energy: 0.00017321 kWh
+- Total tasks: 19
+- Data processed: 9,500 bytes
+- Messages: 190
+- Simulation duration: 24 minutes
+
+**Observation:** DistanceBasedDeviceStrategy assigned all devices to the geographically closer fog appliance, despite the cloud application having a lower configured price.
+## 11. Final Controlled Comparison – Multi-Criteria Device Strategy (Balanced Weights)
+
+**Strategy:** MultiCriteriaDeviceStrategy
+
+**Weights:**
+- Distance: 0.4
+- Load: 0.3
+- Cost: 0.3
+
+**Configuration:** devices_multicriteria.xml
+
+**Infrastructure:** applications_cost_experiment.xml and instances_cost_experiment.xml
+
+| Metric | Cloud | Fog |
+|---|---:|---:|
+| Connected devices | 9 | 1 |
+| Data processed | 7,150 bytes | 2,350 bytes |
+| Tasks | 10 | 5 |
+| VMs | 2 | 2 |
+| Application cost | $159,120 | $306,000 |
+| Energy consumption | 0.11862 kWh | 0.12077 kWh |
+
+**Overall results:**
+- Total cost: $465,120
+- Node energy: 0.23939 kWh
+- Device energy: 0.00016945 kWh
+- Total tasks: 15
+- Data processed: 9,500 bytes
+- Messages: 190
+- Simulation duration: 24 minutes
+
+**Observation:** The balanced Multi-Criteria strategy distributed devices between cloud and fog, assigning 9 devices to cloud and 1 to fog. Unlike the Distance-Based strategy, it considered distance, allocated CPU load, and application cost together.
+## 12. Final Controlled Comparison – Multi-Criteria Device Strategy (Cost-Focused Weights)
+
+**Strategy:** MultiCriteriaDeviceStrategy
+
+**Weights:**
+- Distance: 0.2
+- Load: 0.2
+- Cost: 0.6
+
+**Configuration:** devices_multicriteria.xml
+
+**Infrastructure:** applications_cost_experiment.xml and instances_cost_experiment.xml
+
+| Metric | Cloud | Fog |
+|---|---:|---:|
+| Connected devices | 10 | 0 |
+| Data processed | 9,500 bytes | 0 |
+| Tasks | 19 | 0 |
+| VMs | 2 | 0 |
+| Application cost | $140,760 | $0 |
+| Energy consumption | 0.11784 kWh | 0.12211 kWh |
+
+**Overall results:**
+- Total cost: $140,760
+- Node energy: 0.23996 kWh
+- Device energy: 0.00017035 kWh
+- Total tasks: 19
+- Data processed: 9,500 bytes
+- Messages: 190
+- Simulation duration: 24 minutes
+
+**Observation:** Increasing the cost weight to 0.6 resulted in all 10 IoT devices selecting the cheaper cloud application. This demonstrates that the proposed strategy responds to changes in criterion weights.
+============================================================
+SECTION 13: FINAL EXPERIMENT COMPARISON
+============================================================
+
+All experiments used the same simulation workload:
+- Simulation duration: 24 minutes
+- Generated data: 9500 bytes
+- Processed data: 9500 bytes
+- Messages: 190
+
+| Strategy | Total Cost | Node Energy (kWh) | Device Energy (kWh) | Tasks | VMs |
+|----------|------------|-------------------|---------------------|-------|-----|
+| Random | 397800 | 0.240813 | 0.000169615 | 36 | 4 |
+| Distance-Based | 281520 | 0.245559 | 0.000173213 | 19 | 2 |
+| Multi-Criteria (Distance-focused) | 281520 | 0.245559 | 0.000173213 | 19 | 2 |
+| Multi-Criteria (Balanced) | 465120 | 0.239391 | 0.000169450 | 15 | 4 |
+| Multi-Criteria (Cost-focused) | 140760 | 0.239956 | 0.000170354 | 19 | 2 |
+
+Initial observations:
+- Cost-focused Multi-Criteria achieved the lowest total cost.
+- Distance-Based and distance-focused Multi-Criteria produced the same results.
+- Balanced Multi-Criteria distributed processing across cloud and fog.
+- Cost-focused Multi-Criteria selected the cheaper cloud application.
+- All configurations processed the full 9500 bytes of generated data.
+
+============================================================
+SECTION 14: COST COMPARISON AND ANALYSIS
+============================================================
+
+The Random strategy is used as the baseline, with a total
+simulation cost of 397,800.
+
+Cost reduction relative to Random:
+
+- Distance-Based: 29.23%
+- Multi-Criteria Distance-focused: 29.23%
+- Multi-Criteria Balanced: -16.92%
+- Multi-Criteria Cost-focused: 64.61%
+
+The cost-focused Multi-Criteria strategy achieved the
+lowest total cost (140,760), representing a 64.61% reduction
+compared with Random.
+
+The balanced strategy achieved the lowest node energy
+consumption (0.239391 kWh), but incurred the highest total
+cost (465,120).
+
+The distance-focused Multi-Criteria strategy produced the
+same results as the Distance-Based strategy in this workload.
+
+These results demonstrate that the weights assigned to
+distance, resource load, and cost influence application
+selection and the resulting simulation outcomes.
+
+============================================================
+SECTION 15: CONCLUSIONS
+============================================================
+
+The project successfully implemented a new Multi-Criteria
+Device Strategy extending the existing DeviceStrategy class.
+
+The proposed strategy evaluates available applications using
+three criteria:
+
+1. Distance between the IoT device and the computing appliance.
+2. Allocated CPU capacity (resource load).
+3. Application instance price per tick.
+
+The values are normalized, and a weighted score is calculated
+for each candidate application. The application with the
+lowest score is selected.
+
+Three different weight configurations were evaluated:
+
+- Distance-focused: prioritizes proximity.
+- Balanced: assigns equal importance to all three criteria.
+- Cost-focused: gives greater importance to application cost.
+
+The experiments demonstrate that changing the weights affects
+application selection and simulation outcomes.
+
+The cost-focused configuration achieved the lowest total
+simulation cost (140,760), a reduction of 64.61% compared
+with the Random baseline (397,800).
+
+The balanced configuration achieved the lowest node energy
+consumption (0.239391 kWh), although it resulted in the
+highest total cost.
+
+Overall, the experiments demonstrate the feasibility of
+multi-criteria application selection and show how different
+priorities can influence the trade-off between cost, distance,
+and resource allocation.
+
+============================================================
+SECTION 16: LIMITATIONS AND FUTURE IMPROVEMENTS
+============================================================
+
+Limitations:
+
+1. The experiments use one simulation scenario and a fixed
+   workload. Results may differ under other workloads or
+   network topologies.
+
+2. The cost values are configured experimental values used
+   to create a price difference between cloud and fog
+   applications. They should not be interpreted as real-world
+   market prices.
+
+3. The resource-load criterion represents allocated CPU
+   capacity relative to available CPU capacity, rather than
+   instantaneous CPU utilization.
+
+4. The evaluation uses a limited number of simulation runs.
+   Additional repetitions and statistical analysis would
+   improve confidence in the results.
+
+5. Application-level offloading strategies can influence
+   where data is ultimately processed after initial device
+   selection. Therefore, device placement and final processing
+   distribution are not necessarily identical.
+
+Future improvements:
+
+1. Evaluate the strategy using additional workloads and
+   different network topologies.
+
+2. Perform repeated experiments and calculate averages and
+   standard deviations.
+
+3. Investigate alternative weighting methods, including
+   dynamically adapting weights to application requirements.
+
+4. Include additional criteria, such as network latency,
+   bandwidth, and energy consumption.
+
+5. Investigate whether the strategy can adapt its decisions
+   when resource availability changes during simulation.

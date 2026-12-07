@@ -23,9 +23,9 @@ public class XMLSimulation {
         String fogfile1 = ScenarioBase.resourcePath + "XML_examples/LPDS_32.xml";
         String fogfile2 = ScenarioBase.resourcePath + "XML_examples/LPDS_16.xml";
 
-        String instancefile = ScenarioBase.resourcePath + "XML_examples/instances.xml";
-        String appliancefile = ScenarioBase.resourcePath + "XML_examples/applications.xml";
-        String devicefile = ScenarioBase.resourcePath + "XML_examples/devices_distance.xml";
+        String instancefile = ScenarioBase.resourcePath + "XML_examples/instances_cost_experiment.xml";
+	String appliancefile = ScenarioBase.resourcePath + "XML_examples/applications_cost_experiment.xml";
+        String devicefile = ScenarioBase.resourcePath + "XML_examples/devices_multicriteria.xml";
 
         Map<String, String> iaasMapper = new HashMap<String, String>();
         iaasMapper.put("LPDS_original", cloudfile);

@@ -73,9 +73,9 @@ public class MultiCriteriaDeviceStrategy extends DeviceStrategy {
                     : (cost - minCost) / (maxCost - minCost);
 
             // Lower score means a better application.
-            double score = 0.4 * normalizedDistance
-                    + 0.3 * normalizedLoad
-                    + 0.3 * normalizedCost;
+            double score = 0.2 * normalizedDistance
+                    + 0.2 * normalizedLoad
+                    + 0.6 * normalizedCost;
 
             if (score < bestScore) {
                 bestScore = score;
