@@ -38,8 +38,9 @@ works from any checkout without editing paths:
 sh tools/run_campaign.sh
 ```
 
-With no arguments it runs every stage in order: the pre-registration dry run,
-cell V, scenarios S1 to S6, and the report. Individual stages can be named:
+With no arguments it runs every stage in order: a dry run that lists the
+cell-by-seed grid of V and S1 to S4 (stage `prereg`), cell V, scenarios S1 to
+S6, and the report. Individual stages can be named:
 
 ```
 sh tools/run_campaign.sh V
@@ -81,7 +82,7 @@ Layout:
 
 ```
 artefacts/paper/
-  preregistration.txt        campaign grid, archived before any compute
+  preregistration.txt        dry-run listing of the campaign grid (see Notes)
   <scenario>/<cell>/seed_<n>/
     pass1/system_trace.json  topology, per-link costs, and schedule
     pass3/*.csv, *.json      per-round measurements and run metadata
@@ -97,6 +98,12 @@ figures. `report/results.md`, the tables in the order they appear in the paper,
 is likewise produced by `analysis/report.py`.
 
 ## Notes
+
+`preregistration.txt` keeps the name and header that the `prereg` stage gives
+it, but it is not a pre-registration, and the study was not pre-registered. It
+lists the cell-by-seed grid of V and S1 to S4 and contains no hypotheses or
+decision rules. The copy in `artefacts/paper/` was archived on 28 July 2026,
+after the S1 to S5 runs had completed.
 
 `run_metadata.json` records a `code_git_hash` field. It refers to the internal
 development revision that produced the run, not to a commit on this branch.
