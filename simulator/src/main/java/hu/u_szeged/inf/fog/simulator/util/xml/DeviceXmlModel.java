@@ -1,5 +1,5 @@
 package hu.u_szeged.inf.fog.simulator.util.xml;
-
+import hu.u_szeged.inf.fog.simulator.iot.strategy.MultiCriteriaDeviceStrategy;
 import hu.mta.sztaki.lpds.cloud.simulator.energy.powermodelling.PowerState;
 import hu.mta.sztaki.lpds.cloud.simulator.iaas.PhysicalMachine;
 import hu.mta.sztaki.lpds.cloud.simulator.io.Repository;
@@ -232,6 +232,8 @@ public class DeviceXmlModel {
             return new RandomDeviceStrategy();
         } else if (strategy.equals("LoadBalancedDeviceStrategy")) {
             return new LoadBalancedDeviceStrategy();
+	} else if (strategy.equals("MultiCriteriaDeviceStrategy")) {
+    	    return new MultiCriteriaDeviceStrategy();
         } else if (strategy.equals("CustomDeviceStrategy") && !code.equals("") && code != null) {
             String fullCode = CustomDeviceStrategy.renderCustomDeviceStrategyTemplate(code);
             return CustomDeviceStrategy.loadCustomStrategy(fullCode);
