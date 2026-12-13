@@ -67,7 +67,7 @@ async function main() {
         const application_strategies = await uploadFile(client, database, './resources/application-strategies.xml', 'application-strategies.xml');
         const device_strategies = await uploadFile(client, database, './resources/device-strategies.xml', 'device-strategies.xml');
 
-        //TODO add admin user
+        // Admin accounts are created separately with backend/scripts/create-initial-admin.js.
 
         // Add the references of the uploaded files to the corresponding collections
         await createFileReference(client, database, 'resources', lpds32._id, lpds32.filename);
