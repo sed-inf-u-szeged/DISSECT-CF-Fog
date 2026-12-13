@@ -33,7 +33,7 @@ async function updateUserRole(userId, role) {
     const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
     try {
         return await client.db(config.databaseName).collection(config.userCollectionName).updateOne(
-            { _id: new mongodb.ObjectId(userId) },
+            { _id: userId },
             {
                 $set: {
                     role: role
@@ -463,6 +463,7 @@ async function saveFile(name, data) {
 module.exports = {
     addUser,
     getUser,
+    updateUserRole,
     getAllUsers,
     getResourceFiles,
     getStrategyFile,
