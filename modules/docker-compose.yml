@@ -21,8 +21,6 @@ services:
       - "3000:3000"
     depends_on:
       - mongodb
-    volumes:
-      - node_backend_data:/usr/src/app  # Named volume for backend data
 
   # Angular Frontend Service
   angular-frontend:
@@ -34,8 +32,6 @@ services:
       - "4200:80"
     depends_on:
       - node-backend
-    volumes:
-      - angular_frontend_data:/usr/src/app  # Named volume for frontend data
 
   # Spring Executor Service
   spring-executor:
@@ -47,11 +43,6 @@ services:
       - "8080:8080"
     depends_on:
       - mongodb
-    volumes:
-      - spring_executor_data:/usr/src/app  # Named volume for executor data
 
 volumes:
   mongo_data:          # Volume for MongoDB data
-  node_backend_data:   # Volume for Node.js backend
-  angular_frontend_data:  # Volume for Angular frontend
-  spring_executor_data: # Volume for Spring Executor
