@@ -2,7 +2,6 @@ import { NgModule } from '@angular/core';
 import { Routes, RouterModule } from '@angular/router';
 import { ConfigurationComponent } from './core/configuration/configuration.component';
 import { HomeComponent } from './core/home/home/home.component';
-import { UserConfigurationsComponent } from './core/user-configurations/user-configurations/user-configurations.component';
 import { UserEntranceComponent } from './core/user-entrance/user-entrance.component';
 import { AuthGuard } from './guards/auth.guard';
 import { AdminGuard } from './guards/admin.guard';
@@ -11,6 +10,8 @@ import { AdminConfigurationsComponent } from './core/admin-configurations/admin-
 import { AlgorithmUploadComponent } from './core/algorithm-upload/algorithm-upload.component';
 import { CustomAlgorithmsComponent } from './core/custom-algorithms/custom-algorithms.component';
 import { UserManagementComponent } from './core/user-management/user-management.component';
+import { JobsHubComponent } from './core/jobs-hub/jobs-hub.component';
+import { JobLogsRedirectComponent } from './core/jobs-hub/job-logs-redirect.component';
 
 const routes: Routes = [
   { path: '', component: HomeComponent, canActivate: [AuthGuard] },
@@ -18,7 +19,8 @@ const routes: Routes = [
   { path: 'register', component: UserEntranceComponent },
   { path: 'home', component: HomeComponent, canActivate: [AuthGuard] },
   { path: 'configure', component: ConfigurationComponent, canActivate: [AuthGuard] },
-  { path: 'user-configurations', component: UserConfigurationsComponent, canActivate: [AuthGuard] },
+  { path: 'user-configurations', component: JobsHubComponent, canActivate: [AuthGuard] },
+  { path: 'job-logs', component: JobLogsRedirectComponent, canActivate: [AuthGuard, AdminGuard] },
   { path: 'upload-configuration', component: UploadConfigurationComponent, canActivate: [AuthGuard] },
   { path: 'admin-configurations', component: AdminConfigurationsComponent, canActivate: [AuthGuard] },
   { path: 'algorithm-upload', component: AlgorithmUploadComponent, canActivate: [AuthGuard] },

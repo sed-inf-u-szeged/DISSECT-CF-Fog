@@ -1,0 +1,28 @@
+.jobs-list-wrap {
+  margin-bottom: 1.5rem;
+}
+
+.section-title {
+  margin: 0 0 0.25rem;
+  font-size: 1.1rem;
+}
+
+.hint {
+  margin: 0 0 0.75rem;
+  font-size: 0.85rem;
+  opacity: 0.85;
+}
+
+.loading {
+  padding: 0.5rem 0;
+}
+
+.jobs-table {
+  width: 100%;
+}
+
+.flag {
+  font-size: 0.8rem;
+  margin-left: 0.25rem;
+  opacity: 0.9;
+}

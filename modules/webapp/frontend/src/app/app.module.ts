@@ -40,6 +40,10 @@ import { UploadConfigurationComponent } from './core/upload-configuration/upload
 import { AdminConfigurationsComponent } from './core/admin-configurations/admin-configurations.component';
 import { AlgorithmUploadComponent } from './core/algorithm-upload/algorithm-upload.component';
 import { CustomAlgorithmsComponent } from './core/custom-algorithms/custom-algorithms.component';
+import { JobLogsComponent } from './core/job-logs/job-logs.component';
+import { JobsHubComponent } from './core/jobs-hub/jobs-hub.component';
+import { JobLogsRedirectComponent } from './core/jobs-hub/job-logs-redirect.component';
+import { SimulatorJobsListComponent } from './core/jobs-hub/simulator-jobs-list/simulator-jobs-list.component';
 import { UserManagementComponent } from './core/user-management/user-management.component';
 
 import { LeafletModule } from '@asymmetrik/ngx-leaflet';
@@ -76,11 +80,15 @@ import { MatSnackBarModule } from '@angular/material/snack-bar';
     UploadConfigurationComponent,
     AdminConfigurationsComponent,
     AlgorithmUploadComponent,
-    CustomAlgorithmsComponent
+    CustomAlgorithmsComponent,
+    JobsHubComponent,
+    JobLogsRedirectComponent
   ],
   imports: [
     BrowserModule,
     AppRoutingModule,
+    JobLogsComponent,
+    SimulatorJobsListComponent,
     UserManagementComponent,
     BrowserAnimationsModule,
     AngularMaterialModule,
