@@ -26,6 +26,24 @@ app.use((req, res, next) => {
   next();
 });
 
+const { backfillUsersSchema } = require('./scripts/backfill-users-schema');
+const mongodb = require('mongodb');
+const config = require('./config/gen-config');
+
+async function runMigrations() {
+  const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
+  try {
+    const migrations = client.db(config.databaseName).collection('migrations');
+    const name = 'backfill-users-schema';
+    if (!await migrations.findOne({ name })) {
+      await backfillUsersSchema(client);
+      await migrations.insertOne({ name, applied: true, appliedAt: new Date() });
+    }
+  } finally {
+    await client.close();
+  }
+}
+
 // Add the API routes
 app.use('/auth', authorizationRoute);
 app.use('/user', userRoute);
@@ -51,4 +69,9 @@ app.use((error, req, res, next) => {
 
 const port = 3000;
 const server = http.createServer(app);
-server.listen(port);
+runMigrations().then(() => {
+  server.listen(port);
+}).catch(error => {
+  console.error('migrations: startup failed', error);
+  process.exitCode = 1;
+});
