@@ -91,13 +91,49 @@ router.get("/me", [authJwt.verifyToken], async (req, res) => {
   }
 });
 
+// Keep the last-admin check and write together across PUT and DELETE requests
+// handled by this backend process.
+let pendingAdminMutation = Promise.resolve();
+function serializeAdminMutation(handler) {
+  return (req, res, next) => {
+    const mutation = pendingAdminMutation.then(async () => {
+      // Recheck the caller when its turn starts; an earlier mutation may demote it.
+      let result;
+      await authRole.isAdmin(req, res, () => {
+        result = handler(req, res);
+      });
+      return result;
+    });
+    pendingAdminMutation = mutation.catch(() => {});
+    return mutation.catch(next);
+  };
+}
+
 // Update a user's fields (admin only)
-router.put("/:id", [authJwt.verifyToken, authRole.isAdmin], async (req, res) => {
+router.put("/:id", authJwt.verifyToken, serializeAdminMutation(async (req, res) => {
   if (isEmpty(req.params.id)) {
     return res.status(400).send({ message: 'Bad request!' });
   }
 
+  const role = req.body?.role;
+  if (role !== undefined && role !== 'user' && role !== 'admin') {
+    return res.status(400).send({ message: 'Invalid user role.' });
+  }
+
   try {
+    if (role === 'user') {
+      const target = await mongodb.getUserById(req.params.id);
+      if (!target) {
+        return res.status(404).send({ message: 'User not found' });
+      }
+      if (target.role === 'admin') {
+        const users = await mongodb.getAllUsers();
+        if (users.filter((user) => user.role === 'admin').length <= 1) {
+          return res.status(400).send({ message: 'Cannot demote the last administrator.' });
+        }
+      }
+    }
+
     const result = await mongodb.updateUser(req.params.id, req.body);
     if (!result || result.matchedCount !== 1) {
       return res.status(404).send({ message: 'User not found' });
@@ -106,10 +142,10 @@ router.put("/:id", [authJwt.verifyToken, authRole.isAdmin], async (req, res) => 
   } catch (e) {
     return res.status(500).send({ message: e.message });
   }
-});
+}));
 
 // Delete a user (admin only)
-router.delete("/:id", [authJwt.verifyToken, authRole.isAdmin], async (req, res) => {
+router.delete("/:id", authJwt.verifyToken, serializeAdminMutation(async (req, res) => {
   if (isEmpty(req.params.id)) {
     return res.status(400).send({ message: 'Bad request!' });
   }
@@ -139,7 +175,7 @@ router.delete("/:id", [authJwt.verifyToken, authRole.isAdmin], async (req, res) 
   } catch (e) {
     return res.status(500).send({ message: e.message });
   }
-});
+}));
 
 /**
  * Sends back the list of the configurations of the given user.
