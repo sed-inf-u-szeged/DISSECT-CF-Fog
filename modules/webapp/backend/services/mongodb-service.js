@@ -1,12 +1,27 @@
 const mongodb = require("mongodb");
 const stream = require("stream");
 const config = require("../config/gen-config");
+const { findUserByReference } = require("./mongo-identity");
 
 // Save the user to the database
 async function addUser(user) {
     const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
     try {
-        return await client.db(config.databaseName).collection(config.userCollectionName).insertOne(user);
+        // Ensure fields required by the executor's User class exist with sensible defaults
+        const userToInsert = Object.assign({
+            email: user.email || '',
+            password: user.password || '',
+            university: user.university || '',
+            simulationsRun: typeof user.simulationsRun === 'number' ? user.simulationsRun : 0,
+            maxSimulations: typeof user.maxSimulations === 'number' ? user.maxSimulations : 10,
+            totalRuntime: typeof user.totalRuntime === 'number' ? user.totalRuntime : 0,
+            maxRuntime: typeof user.maxRuntime === 'number' ? user.maxRuntime : 0,
+            resetPeriod: typeof user.resetPeriod === 'number' ? user.resetPeriod : 30,
+            lastReset: typeof user.lastReset === 'number' ? user.lastReset : Date.now(),
+            role: user.role || 'user'
+        }, user);
+
+        return await client.db(config.databaseName).collection(config.userCollectionName).insertOne(userToInsert);
     } catch (e) {
         console.log('mongodb-service: addUser() error:' + e.message);
         throw e;
@@ -22,6 +37,19 @@ async function getUser(userid) {
         return await client.db(config.databaseName).collection(config.userCollectionName).findOne(userid);
     } catch (e) {
         console.log('mongodb-service: getUser() error:' + e.message);
+        throw e;
+    } finally {
+        await client.close();
+    }
+}
+
+// Resolve both BSON ObjectIds and legacy string user IDs.
+async function getUserById(userId) {
+    const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
+    try {
+        return await findUserByReference(client.db(config.databaseName).collection(config.userCollectionName), userId);
+    } catch (e) {
+        console.log('mongodb-service: getUserById() error:' + e.message);
         throw e;
     } finally {
         await client.close();
@@ -52,10 +80,71 @@ async function updateUserRole(userId, role) {
 async function getAllUsers() {
     const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
     try {
-        return await client.db(config.databaseName).collection(config.userCollectionName).find();
+        // return an array (toArray) so callers receive JSON-serializable user objects
+        return await client.db(config.databaseName).collection(config.userCollectionName).find({}, { projection: { password: 0 } }).toArray();
     } catch (e) {
         console.log('mongodb-service: getAllUsers() error:' + e.message);
         throw e;
+    } finally {
+        await client.close();
+    }
+}
+
+// Update an existing user by its stored identifier.
+async function updateUser(userId, updates) {
+    const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
+    try {
+        const users = client.db(config.databaseName).collection(config.userCollectionName);
+        const user = await findUserByReference(users, userId);
+        if (!user) return null;
+        const updatesCopy = Object.assign({}, updates);
+        delete updatesCopy._id;
+        return await users.updateOne(
+            { _id: user._id },
+            { $set: updatesCopy }
+        );
+    } catch (e) {
+        console.log('mongodb-service: updateUser() error:' + e.message);
+        throw e;
+    } finally {
+        await client.close();
+    }
+}
+
+// Delete only the account and retain its job history.
+async function deleteUser(userId) {
+    const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
+    try {
+        return await client.db(config.databaseName).collection(config.userCollectionName).deleteOne({ _id: userId });
+    } catch (e) {
+        console.log('mongodb-service: deleteUser() error:' + e.message);
+        throw e;
+    } finally {
+        await client.close();
+    }
+}
+
+// List a filtered and sorted page without password hashes.
+async function getUsersPage({ page, pageSize, search, sort, direction }) {
+    const filter = {};
+    if (search) {
+        const literal = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const match = new RegExp(literal, 'i');
+        filter.$or = ['email', 'university', 'role'].map(field => ({ [field]: match }));
+    }
+
+    const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
+    try {
+        const users = client.db(config.databaseName).collection(config.userCollectionName);
+        const total = await users.countDocuments(filter);
+        const actualPage = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
+        const rows = await users.find(filter, { projection: { password: 0 } })
+            .collation({ locale: 'en', strength: 2 })
+            .sort({ [sort]: direction === 'asc' ? 1 : -1, _id: 1 })
+            .skip((actualPage - 1) * pageSize)
+            .limit(pageSize)
+            .toArray();
+        return { users: rows, total, page: actualPage, pageSize };
     } finally {
         await client.close();
     }
@@ -464,6 +553,10 @@ module.exports = {
     addUser,
     getUser,
     updateUserRole,
+    getUserById,
+    getUsersPage,
+    updateUser,
+    deleteUser,
     getAllUsers,
     getResourceFiles,
     getStrategyFile,

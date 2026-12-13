@@ -1,22 +1,143 @@
 const authJwt = require("../middleware/auth-jwt");
+const authRole = require("../middleware/auth-role");
 const express = require('express');
 const router = express.Router({ caseSensitive: true });
 const { isEmpty } = require('lodash');
+const bcrypt = require("bcryptjs");
 const mongodb = require('../services/mongodb-service');
 const {response} = require("express");
 
+const userSortFields = new Set([
+  'email', 'university', 'simulationsRun', 'maxSimulations', 'totalRuntime',
+  'maxRuntime', 'resetPeriod', 'lastReset', 'role'
+]);
+
+function positiveInteger(value, fallback, maximum) {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return null;
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number <= maximum ? number : null;
+}
+
+// List one admin-visible page; search and sort apply before pagination.
+router.get("/", [authJwt.verifyToken, authRole.isAdmin], async (req, res) => {
+  const { search = '', sort = 'email', direction = 'asc' } = req.query;
+  const page = positiveInteger(req.query.page, 1, Number.MAX_SAFE_INTEGER);
+  const pageSize = positiveInteger(req.query.pageSize, 10, 100);
+  if (!page || !pageSize || typeof search !== 'string' || search.length > 100 ||
+      !userSortFields.has(sort) || (direction !== 'asc' && direction !== 'desc')) {
+    return res.status(400).send({ message: 'Invalid user list parameters.' });
+  }
+
+  try {
+    const result = await mongodb.getUsersPage({ page, pageSize, search: search.trim(), sort, direction });
+    return res.status(200).json(result);
+  } catch (e) {
+    console.error('Failed to list users', e);
+    return res.status(500).send({ message: 'Failed to load users.' });
+  }
+});
+
+// Create a user (admin only)
+router.post("/", [authJwt.verifyToken, authRole.isAdmin], async (req, res) => {
+  const email = req.body && req.body.email ? String(req.body.email).trim().toLowerCase() : '';
+  const password = req.body && req.body.password ? String(req.body.password) : '';
+  const role = req.body && req.body.role === 'admin' ? 'admin' : 'user';
+
+  if (!email || !password) {
+    return res.status(400).send({ message: 'Email and password are required.' });
+  }
+
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (!emailRegex.test(email)) {
+    return res.status(400).send({ message: 'Invalid email format.' });
+  }
+
+  if (password.length < 6) {
+    return res.status(400).send({ message: 'Password must be at least 6 characters long.' });
+  }
+
+  try {
+    const existing = await mongodb.getUser({ email });
+    if (existing) {
+      return res.status(400).send({ message: 'Failed, e-mail is already in use!' });
+    }
+
+    await mongodb.addUser({
+      email,
+      password: bcrypt.hashSync(password, 8),
+      role
+    });
+
+    return res.status(201).send({ message: 'User created successfully.' });
+  } catch (e) {
+    return res.status(500).send({ message: e.message });
+  }
+});
+
 /**
- * Sends back all the list of all users
- * Sends all the users from the database with the given response.
- * If comes some error, 500 will be thrown with a message property.
+ * Returns the currently authenticated user's profile (without password).
  */
-router.get("/", [authJwt.verifyToken], async (req, res) => {
+router.get("/me", [authJwt.verifyToken], async (req, res) => {
+  try {
+    const user = await mongodb.getUserById(req.userId);
+    if (!user) {
+      return res.status(404).send({ message: 'User not found' });
+    }
+    const { password, ...safe } = typeof user.toObject === 'function' ? user.toObject() : user;
+    return res.status(200).send(safe);
+  } catch (e) {
+    return res.status(500).send({ message: e.message });
+  }
+});
+
+// Update a user's fields (admin only)
+router.put("/:id", [authJwt.verifyToken, authRole.isAdmin], async (req, res) => {
+  if (isEmpty(req.params.id)) {
+    return res.status(400).send({ message: 'Bad request!' });
+  }
+
+  try {
+    const result = await mongodb.updateUser(req.params.id, req.body);
+    if (!result || result.matchedCount !== 1) {
+      return res.status(404).send({ message: 'User not found' });
+    }
+    return res.status(200).send({ message: 'User updated' });
+  } catch (e) {
+    return res.status(500).send({ message: e.message });
+  }
+});
+
+// Delete a user (admin only)
+router.delete("/:id", [authJwt.verifyToken, authRole.isAdmin], async (req, res) => {
+  if (isEmpty(req.params.id)) {
+    return res.status(400).send({ message: 'Bad request!' });
+  }
+
+  const targetId = req.params.id.toString();
+  const requesterId = req.userId != null ? req.userId.toString() : '';
+  if (targetId === requesterId) {
+    return res.status(400).send({ message: 'You cannot delete your own account.' });
+  }
 
   try {
     const users = await mongodb.getAllUsers();
-    res.status(200).send({users: users})
+    const target = users.find((u) => u._id && u._id.toString() === targetId);
+    if (!target) {
+      return res.status(404).send({ message: 'User not found' });
+    }
+    const adminCount = users.filter((u) => u.role === 'admin').length;
+    if (target.role === 'admin' && adminCount <= 1) {
+      return res.status(400).send({ message: 'Cannot delete the last administrator.' });
+    }
+
+    const result = await mongodb.deleteUser(target._id);
+    if (!result || result.deletedCount === 0) {
+      return res.status(404).send({ message: 'User not found' });
+    }
+    return res.status(200).send({ message: 'User deleted' });
   } catch (e) {
-    res.status(500).send({message: e.message});
+    return res.status(500).send({ message: e.message });
   }
 });
 

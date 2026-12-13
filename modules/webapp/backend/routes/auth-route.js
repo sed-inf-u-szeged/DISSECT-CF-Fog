@@ -66,10 +66,11 @@ router.post("/signin", async (req, res) => {
                 expiresIn: 86400 // 24 hours
             });
 
-            // Return among others the jwt token
+            // Return among others the jwt token and the role of the user
             res.status(200).send({
                 id: user._id,
                 email: user.email,
+                role: user.role || 'user',
                 accessToken: token
             });
         }
