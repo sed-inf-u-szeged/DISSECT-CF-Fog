@@ -147,16 +147,10 @@ export class UserManagementComponent implements OnInit, OnDestroy {
   }
 
   saveUser(user: any): void {
-    const payload: any = {
-      simulationsRun: user.simulationsRun,
-      maxSimulations: user.maxSimulations,
-      totalRuntime: user.totalRuntime,
-      maxRuntime: user.maxRuntime,
-      resetPeriod: user.resetPeriod,
-      role: user.role
-    };
     const draft = this.drafts.get(user._id);
-    this.http.put(`${SERVER_URL}user/${user._id}`, payload).subscribe(
+    if (!draft) return;
+
+    this.http.put(`${SERVER_URL}user/${user._id}`, draft).subscribe(
       () => {
         if (this.drafts.get(user._id) === draft) this.drafts.delete(user._id);
         this.fetchUsers();
