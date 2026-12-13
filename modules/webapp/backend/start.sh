@@ -1,10 +1,10 @@
 #!/bin/sh
-cd /usr/src/app/util
+cd /usr/src/app/util || exit $?
 
-npm install
+npm install || exit $?
 
-node mongo-setup.js
+MONGO_HOST="${MONGO_HOST:-mongodb}" node mongo-setup.js || exit $?
 
-cd ..
+cd .. || exit $?
 
 node server.js

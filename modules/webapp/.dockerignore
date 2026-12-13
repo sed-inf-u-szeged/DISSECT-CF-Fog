@@ -1,1 +1,4 @@
-/backend/node_modules
+**/node_modules
+
+# Keep the host initialization marker out of fresh images.
+util/created.lock
