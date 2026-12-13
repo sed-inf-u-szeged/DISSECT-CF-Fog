@@ -22,7 +22,7 @@ const routes: Routes = [
   { path: 'configure', component: ConfigurationComponent, canActivate: [AuthGuard] },
   { path: 'user-configurations', component: JobsHubComponent, canActivate: [AuthGuard] },
   { path: 'job-logs', component: JobLogsRedirectComponent, canActivate: [AuthGuard, AdminGuard] },
-  { path: 'upload-configuration', component: UploadConfigurationComponent, canActivate: [AuthGuard] },
+  { path: 'upload-configuration', component: UploadConfigurationComponent, canActivate: [AuthGuard, AdminGuard] },
   { path: 'admin-configurations', component: AdminConfigurationsComponent, canActivate: [AuthGuard] },
   { path: 'algorithm-upload', component: AlgorithmUploadComponent, canActivate: [AuthGuard] },
   { path: 'custom-algorithm', component: CustomAlgorithmsComponent, canActivate: [AuthGuard] },

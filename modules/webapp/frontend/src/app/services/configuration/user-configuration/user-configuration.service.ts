@@ -62,14 +62,13 @@ export class UserConfigurationService {
    * @param configs array of strings with the content of the uploaded files
    * @param shortDescription A short description about the config itself by the admin
    */
-  public sendAdminConfiguration(configs: string[], shortDescription: string): void {
+  public sendAdminConfiguration(configs: string[], shortDescription: string): Promise<unknown> {
     const config = {
       userId: this.tokenService.getUser().id,
       configs: configs,
       shortDescription: shortDescription
     };
-    this.http.post<any>(
-    SERVER_URL + 'configuration/adminConfiguration', config, httpOptions).toPromise()
+    return this.http.post<unknown>(SERVER_URL + 'configuration/adminConfiguration', config, httpOptions).toPromise();
   }
 
   /**

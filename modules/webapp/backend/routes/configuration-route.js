@@ -291,29 +291,32 @@ router.get('/getCustomSimulations/:id', [authJwt.verifyToken], async (req, res) 
 /**
  * Sends the configuration made by the admin to the database
  */
-router.post('/adminConfiguration', [authJwt.verifyToken], async (req, res) =>{
-
-  const appliancesId = await mongodb.saveFile('appliances.xml',req.body.configs[0]);
-  const devicesId = await mongodb.saveFile('devices.xml', req.body.configs[1]);
-  const instancesId = await mongodb.saveFile('Instances.xml', req.body.configs[2]);
-
-  let configFiles = {};
-  configFiles["APPLIANCES_FILE"] = appliancesId;
-  configFiles["DEVICES_FILE"] = devicesId;
-  configFiles["INSTANCES_FILE"] = instancesId;
-
-  await mongodb.addAdminConfiguration({
-    user: req.userId,
-    time: new Date().toISOString(),
-    shortDescription: req.body.shortDescription,
-    configFiles: configFiles
-  })
-  try {
-    res.status(201)
-  } catch (error) {
-    res.status(500).json({ error: error.message }); // Mentési hiba esetén hibaüzenetet küld vissza
+router.post('/adminConfiguration', [authJwt.verifyToken, authRole.isAdmin], async (req, res) => {
+  const { configs, shortDescription } = req.body || {};
+  if (!Array.isArray(configs) || configs.length !== 3 ||
+      configs.some(content => typeof content !== 'string' || !content.trim()) ||
+      (shortDescription !== undefined && typeof shortDescription !== 'string')) {
+    return res.status(400).json({ message: 'Provide the three configuration files.' });
   }
-})
+
+  try {
+    const configFiles = {
+      APPLIANCES_FILE: await mongodb.saveFile('appliances.xml', configs[0]),
+      DEVICES_FILE: await mongodb.saveFile('devices.xml', configs[1]),
+      INSTANCES_FILE: await mongodb.saveFile('Instances.xml', configs[2])
+    };
+    await mongodb.addAdminConfiguration({
+      user: req.userId,
+      time: new Date().toISOString(),
+      shortDescription,
+      configFiles
+    });
+    return res.status(201).json({ message: 'Configuration uploaded.' });
+  } catch (error) {
+    console.error('Failed to save admin configuration:', error);
+    return res.status(500).json({ message: 'Could not save the configuration.' });
+  }
+});
 
 
 /**

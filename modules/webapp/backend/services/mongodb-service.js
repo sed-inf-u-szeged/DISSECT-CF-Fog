@@ -640,9 +640,9 @@ async function addConfiguration(configuration) {
 // Adds the admin configuration to the database
 async function addAdminConfiguration(configuration) {
     const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
-    configuration.user = new mongodb.ObjectId(configuration.user);
     try {
-        return await client.db(config.databaseName).collection(config.configurationAdminCollectionName).insertOne(configuration);
+        const configurationToInsert = { ...configuration, user: requireObjectId(configuration.user) };
+        return await client.db(config.databaseName).collection(config.configurationAdminCollectionName).insertOne(configurationToInsert);
     } catch (e) {
         console.log('mongodb-service: addConfiguration() error:' + e.message);
         throw e;

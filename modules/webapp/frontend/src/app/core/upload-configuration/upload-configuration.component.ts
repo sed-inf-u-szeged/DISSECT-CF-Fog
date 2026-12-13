@@ -71,7 +71,7 @@ export class UploadConfigurationComponent {
       }
 
       //Sends the file contents to backend
-      this.userConfigurationService.sendAdminConfiguration(fileContents, this.shortDescription.value);
+      await this.userConfigurationService.sendAdminConfiguration(fileContents, this.shortDescription.value);
       this.snackBar.open('File uploaded successfully!', 'Close', {
         duration: 3000
       });
@@ -79,7 +79,7 @@ export class UploadConfigurationComponent {
         window.location.reload();
       });
     } catch (error) {
-      console.error('Something went wrong:', error);
+      this.snackBar.open(error?.error?.message || 'Could not upload the configuration.', 'Close', { duration: 6000 });
     }
   }
 }
