@@ -1,6 +1,8 @@
 import { Component, HostListener, OnInit, ViewChild } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
 import { MatSidenav } from '@angular/material/sidenav';
 import { TokenStorageService } from './services/token-storage/token-storage.service';
+import { SERVER_URL } from './models/server-api/server-api';
 
 @Component({
   selector: 'app-root',
@@ -16,10 +18,30 @@ export class AppComponent implements OnInit {
 
   @ViewChild('sidenav') public sidenav: MatSidenav;
 
-  constructor(public tokenStorageService: TokenStorageService) {}
+  constructor(
+    public tokenStorageService: TokenStorageService,
+    private http: HttpClient
+  ) {}
 
   public ngOnInit(): void {
     this.isBigScreen = window.innerWidth > 1000;
+    this.refreshUserSession();
+  }
+
+  private refreshUserSession(): void {
+    if (!this.tokenStorageService.getToken()) {
+      return;
+    }
+    this.http.get<any>(`${SERVER_URL}user/me`).subscribe(user => {
+      if (user) {
+        this.tokenStorageService.saveUser({
+          id: user._id,
+          email: user.email,
+          accessToken: this.tokenStorageService.getToken(),
+          role: user.role
+        });
+      }
+    });
   }
 
   /**

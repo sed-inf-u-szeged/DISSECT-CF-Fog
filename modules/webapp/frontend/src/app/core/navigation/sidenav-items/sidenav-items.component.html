@@ -41,7 +41,7 @@
       <span class="nav-label">Custom Alg Results</span>
     </div>
   </div>
-  <div mat-list-item routerLink="/manage-users" class="menu-item" routerLinkActive="active">
+  <div mat-list-item routerLink="/manage-users" class="menu-item" routerLinkActive="active" *ngIf="tokenService.getUser()?.role === 'admin'">
     <div class="nav-item">
       <i class="fa fa-users fa-2x nav-icon" aria-hidden="true"></i>
       <span class="nav-label">Manage Users</span>

@@ -1,34 +1,160 @@
 <div class="user-management">
-  <h1>Manage Users</h1>
-  <form [formGroup]="searchForm">
-    <input formControlName="search" placeholder="Search users..." />
+  <div class="toolbar">
+    <mat-form-field appearance="outline" class="search-field">
+      <mat-icon matPrefix>search</mat-icon>
+      <input matInput placeholder="Search email, university or role" maxlength="100" aria-label="Search users" [formControl]="searchForm.get('search')">
+    </mat-form-field>
+
+    <button mat-raised-button color="primary" type="button" (click)="toggleCreatePanel()">
+      {{ createPanelOpen ? 'Close' : 'Create user' }}
+    </button>
+  </div>
+
+  <form *ngIf="createPanelOpen" [formGroup]="createForm" class="create-form" autocomplete="off">
+    <mat-form-field appearance="outline" class="create-field">
+      <mat-label>Email</mat-label>
+      <input
+        matInput
+        formControlName="email"
+        name="create-user-email"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        placeholder="user@example.com" />
+      <mat-error *ngIf="createForm.get('email')?.hasError('required')">Email is required.</mat-error>
+      <mat-error *ngIf="createForm.get('email')?.hasError('email')">Enter a valid email.</mat-error>
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" class="create-field">
+      <mat-label>Password</mat-label>
+      <input
+        matInput
+        type="password"
+        formControlName="password"
+        name="create-user-password"
+        autocomplete="new-password"
+        placeholder="At least 6 characters" />
+      <mat-error *ngIf="createForm.get('password')?.hasError('required')">Password is required.</mat-error>
+      <mat-error *ngIf="createForm.get('password')?.hasError('minlength')">Minimum 6 characters.</mat-error>
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" class="create-field role-field">
+      <mat-label>Role</mat-label>
+      <mat-select formControlName="role">
+        <mat-option value="user">user</mat-option>
+        <mat-option value="admin">admin</mat-option>
+      </mat-select>
+    </mat-form-field>
+
+    <div class="create-actions">
+      <button mat-stroked-button type="button" (click)="toggleCreatePanel()">Cancel</button>
+      <button mat-raised-button color="primary" type="button" (click)="createUser()" [disabled]="creatingUser">
+        {{ creatingUser ? 'Creating...' : 'Create' }}
+      </button>
+    </div>
   </form>
-  <table>
-    <thead>
-      <tr>
-        <th>Email</th>
-        <th>University</th>
-        <th>Simulations Run</th>
-        <th>Max Simulations</th>
-        <th>Total Runtime</th>
-        <th>Max Runtime</th>
-        <th>Reset Period</th>
-        <th>Last Reset</th>
-        <th>Actions</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr *ngFor="let user of filteredUsers">
-        <td>{{ user.email }}</td>
-        <td>{{ user.university }}</td>
-        <td><input [(ngModel)]="user.simulationsRun" /></td>
-        <td><input [(ngModel)]="user.maxSimulations" /></td>
-        <td><input [(ngModel)]="user.totalRuntime" /></td>
-        <td><input [(ngModel)]="user.maxRuntime" /></td>
-        <td><input [(ngModel)]="user.resetPeriod" /></td>
-        <td>{{ user.lastReset | date:'medium' }}</td>
-        <td><button (click)="updateUser(user)">Update</button></td>
-      </tr>
-    </tbody>
-  </table>
-</div> 
+
+  <div>
+    <p *ngIf="listError" role="alert">{{ listError }} <button mat-button type="button" (click)="fetchUsers()">Retry</button></p>
+    <p *ngIf="loadingUsers" role="status">Loading users…</p>
+    <p *ngIf="!loadingUsers && !listError && totalUsers === 0" role="status">No users found.</p>
+    <div class="table-container" role="region" aria-label="User table, scroll horizontally for more columns" tabindex="0">
+    <table mat-table [dataSource]="loadingUsers ? [] : users" matSort
+      [matSortActive]="sortField" [matSortDirection]="sortDirection" matSortDisableClear
+      (matSortChange)="onSort($event)" class="mat-elevation-z2">
+
+      <!-- Email Column -->
+      <ng-container matColumnDef="email">
+        <th mat-header-cell *matHeaderCellDef mat-sort-header>Email</th>
+        <td mat-cell *matCellDef="let user">{{ user.email }}</td>
+      </ng-container>
+
+      <!-- University Column -->
+      <ng-container matColumnDef="university">
+        <th mat-header-cell *matHeaderCellDef mat-sort-header>University</th>
+        <td mat-cell *matCellDef="let user">{{ user.university }}</td>
+      </ng-container>
+
+  <!-- Simulations Run Column -->
+  <ng-container matColumnDef="simulationsRun">
+    <th mat-header-cell *matHeaderCellDef mat-sort-header>Simulations Run</th>
+    <td mat-cell *matCellDef="let user">
+      <input type="number" [ngModel]="user.simulationsRun" (ngModelChange)="editUser(user, 'simulationsRun', $event)" />
+    </td>
+  </ng-container>
+
+  <!-- Max Simulations Column -->
+  <ng-container matColumnDef="maxSimulations">
+    <th mat-header-cell *matHeaderCellDef mat-sort-header>Max Simulations</th>
+    <td mat-cell *matCellDef="let user">
+      <input type="number" [ngModel]="user.maxSimulations" (ngModelChange)="editUser(user, 'maxSimulations', $event)" />
+    </td>
+  </ng-container>
+
+  <!-- Total Runtime Column -->
+  <ng-container matColumnDef="totalRuntime">
+    <th mat-header-cell *matHeaderCellDef mat-sort-header>Total Runtime (s)</th>
+    <td mat-cell *matCellDef="let user">
+      <input type="number" [ngModel]="user.totalRuntime" (ngModelChange)="editUser(user, 'totalRuntime', $event)" />
+    </td>
+  </ng-container>
+
+  <!-- Max Runtime Column -->
+  <ng-container matColumnDef="maxRuntime">
+    <th mat-header-cell *matHeaderCellDef mat-sort-header>Max Runtime (s)</th>
+    <td mat-cell *matCellDef="let user">
+      <input type="number" [ngModel]="user.maxRuntime" (ngModelChange)="editUser(user, 'maxRuntime', $event)" />
+    </td>
+  </ng-container>
+
+  <!-- Reset Period Column -->
+  <ng-container matColumnDef="resetPeriod">
+    <th mat-header-cell *matHeaderCellDef mat-sort-header>Reset Period (days)</th>
+    <td mat-cell *matCellDef="let user">
+      <input type="number" [ngModel]="user.resetPeriod" (ngModelChange)="editUser(user, 'resetPeriod', $event)" />
+    </td>
+  </ng-container>
+
+  <!-- Last Reset Column -->
+  <ng-container matColumnDef="lastReset">
+    <th mat-header-cell *matHeaderCellDef mat-sort-header>Last Reset</th>
+    <td mat-cell *matCellDef="let user">{{ user.lastReset | date:'medium' }}</td>
+  </ng-container>
+
+      <!-- Role Column -->
+      <ng-container matColumnDef="role">
+        <th mat-header-cell *matHeaderCellDef mat-sort-header>Role</th>
+        <td mat-cell *matCellDef="let user">
+          <mat-select [ngModel]="user.role" (ngModelChange)="editUser(user, 'role', $event)">
+            <mat-option value="user">user</mat-option>
+            <mat-option value="admin">admin</mat-option>
+          </mat-select>
+        </td>
+      </ng-container>
+
+      <!-- Actions Column -->
+      <ng-container matColumnDef="actions">
+        <th mat-header-cell *matHeaderCellDef>Actions</th>
+        <td mat-cell *matCellDef="let user">
+          <span class="actions-cell">
+            <button mat-icon-button color="primary" type="button" (click)="saveUser(user)" aria-label="Save user">
+              <mat-icon>save</mat-icon>
+            </button>
+            <button *ngIf="!isCurrentUser(user)" mat-icon-button color="warn" type="button"
+              (click)="confirmDeleteUser(user)" aria-label="Delete user">
+              <mat-icon>delete</mat-icon>
+            </button>
+          </span>
+        </td>
+      </ng-container>
+
+      <tr mat-header-row *matHeaderRowDef="displayedColumns"></tr>
+      <tr mat-row *matRowDef="let row; columns: displayedColumns;"></tr>
+    </table>
+    </div>
+
+    <mat-paginator [length]="totalUsers" [pageIndex]="pageIndex" [pageSize]="pageSize"
+      [pageSizeOptions]="[5, 10, 25]" [disabled]="loadingUsers || !!listError" (page)="onPage($event)"
+      showFirstLastButtons aria-label="User list pages"></mat-paginator>
+  </div>
+</div>

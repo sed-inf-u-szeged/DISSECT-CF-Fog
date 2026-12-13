@@ -1,4 +1,70 @@
-/* Styles for the user management component */
 .user-management {
-  padding: 20px;
-} 
+  padding: 16px;
+}
+
+.toolbar {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.search-field {
+  flex: 1 1 320px;
+  min-width: 220px;
+  margin-bottom: 12px;
+}
+
+.create-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 16px;
+}
+
+.create-field {
+  flex: 1 1 260px;
+  min-width: 220px;
+}
+
+.role-field {
+  flex: 0 1 180px;
+}
+
+.create-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.table-container {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+table {
+  width: max-content;
+  min-width: 100%;
+  table-layout: auto;
+}
+
+th,
+td {
+  white-space: nowrap;
+}
+
+td input[type="number"] {
+  box-sizing: border-box;
+  width: 7rem;
+}
+
+.actions-cell {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0;
+}

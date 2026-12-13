@@ -40,6 +40,7 @@ import { UploadConfigurationComponent } from './core/upload-configuration/upload
 import { AdminConfigurationsComponent } from './core/admin-configurations/admin-configurations.component';
 import { AlgorithmUploadComponent } from './core/algorithm-upload/algorithm-upload.component';
 import { CustomAlgorithmsComponent } from './core/custom-algorithms/custom-algorithms.component';
+import { UserManagementComponent } from './core/user-management/user-management.component';
 
 import { LeafletModule } from '@asymmetrik/ngx-leaflet';
 import { CodemirrorModule } from '@ctrl/ngx-codemirror';
@@ -80,6 +81,7 @@ import { MatSnackBarModule } from '@angular/material/snack-bar';
   imports: [
     BrowserModule,
     AppRoutingModule,
+    UserManagementComponent,
     BrowserAnimationsModule,
     AngularMaterialModule,
     FormsModule,

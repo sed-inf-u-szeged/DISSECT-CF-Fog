@@ -59,6 +59,7 @@ export interface SignInResponse {
   id: string;
   email: string;
   accessToken: string;
+  role?: string;
 }
 
 export interface SignUpResponse {
