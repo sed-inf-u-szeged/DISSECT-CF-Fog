@@ -10,4 +10,4 @@ echo "Contents of /usr/src/app:"
 ls -la
 
 # Start your Spring Boot application
-java -jar dissect-cf-fog-executor-1.0.0-SNAPSHOT.jar
+java -jar dissect-cf-fog-executor.jar

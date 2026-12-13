@@ -40,7 +40,7 @@ if (( java_version < 11 )); then
   fail 1 'checking Java (JDK 11 or higher is required)'
 fi
 
-# 3. Use installed tools, or offer portable Maven and Node.js.
+# 3. Read the required Node.js version and use it for the webapp builds.
 read_choice() {
   local tool=$1 choice
   read -r -p "Download a portable $tool version? (Y/N) " choice || return 1
@@ -56,7 +56,7 @@ cleanup() {
 trap cleanup EXIT
 
 install_portable_tool() {
-  local url=$1 distribution=$2 executable=$3
+  local url=$1 distribution=$2
   if [[ -z "$tool_dir" ]]; then
     tool_dir=$(mktemp -d "${TMPDIR:-/tmp}/dissect-install.XXXXXXXX") || return $?
   fi
@@ -64,28 +64,25 @@ install_portable_tool() {
   printf 'Downloading %s...\n' "$url"
   wget -O "$archive" "$url" || return $?
   tar -xzf "$archive" -C "$tool_dir" || return $?
-  [[ -x "$tool_dir/$distribution/bin/$executable" ]] || return 1
+  [[ -x "$tool_dir/$distribution/bin/node" && -x "$tool_dir/$distribution/bin/npm" ]] || return 1
 }
 
-if ! command -v mvn >/dev/null 2>&1; then
-  read_choice Maven || fail 1 'locating Maven (install it manually and re-run the script)'
-  maven_version=3.8.4
-  maven_dist=apache-maven-$maven_version
-  install_portable_tool "https://archive.apache.org/dist/maven/maven-3/$maven_version/binaries/$maven_dist-bin.tar.gz" "$maven_dist" mvn || fail $? 'setting up portable Maven'
-  export MAVEN_HOME="$tool_dir/$maven_dist"
-  export PATH="$MAVEN_HOME/bin:$PATH"
+node_version=$(cat -- "$ROOT_DIR/.nvmrc") || fail $? 'reading the Node.js version from .nvmrc'
+if [[ ! "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  fail 1 'reading the Node.js version (.nvmrc must contain one exact version)'
 fi
-
-if ! command -v npm >/dev/null 2>&1; then
-  read_choice Node.js || fail 1 'locating Node.js and npm (install them manually and re-run the script)'
-  node_version=v16.14.0
+node_version=v$node_version
+installed_node=$(node --version 2>/dev/null)
+if [[ "$installed_node" != "$node_version" ]] || ! command -v npm >/dev/null 2>&1; then
+  printf 'Node.js %s with npm is required (found: %s).\n' "$node_version" "${installed_node:-none}"
+  read_choice Node.js || fail 1 "locating Node.js $node_version and npm"
   case $(uname -m) in
     x86_64) node_arch=x64 ;;
     aarch64|arm64) node_arch=arm64 ;;
     *) fail 1 'setting up portable Node.js (install Node.js and npm manually on this architecture)' ;;
   esac
   node_dist=node-$node_version-linux-$node_arch
-  install_portable_tool "https://nodejs.org/dist/$node_version/$node_dist.tar.gz" "$node_dist" npm || fail $? 'setting up portable Node.js and npm'
+  install_portable_tool "https://nodejs.org/dist/$node_version/$node_dist.tar.gz" "$node_dist" || fail $? 'setting up portable Node.js and npm'
   export PATH="$tool_dir/$node_dist/bin:$PATH"
 fi
 
@@ -98,8 +95,8 @@ run_step() {
 
 # 4. Build the simulator, executor and frontend; install backend dependencies.
 # Keep the Java release declared in the Maven projects.
-run_step 'Building the root Maven project' "$ROOT_DIR" mvn clean install
-run_step 'Building the executor' "$MODULES_DIR/executor" mvn clean package
+run_step 'Building the root Maven project' "$ROOT_DIR" sh "$ROOT_DIR/mvnw" clean install
+run_step 'Building the executor' "$MODULES_DIR/executor" sh "$ROOT_DIR/mvnw" clean package
 run_step 'Installing frontend dependencies' "$MODULES_DIR/webapp/frontend" npm install
 run_step 'Building the frontend' "$MODULES_DIR/webapp/frontend" npm run build
 run_step 'Installing backend dependencies' "$MODULES_DIR/webapp/backend" npm install

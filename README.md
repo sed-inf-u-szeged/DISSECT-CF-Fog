@@ -27,7 +27,7 @@ Submodules are located at the Modules directory.
 
 * [JDK] (version 11 or higher)
 
-* [Maven] (version 3.9.3, [Installation])
+* [Maven Wrapper] (included in the repository; no separate Maven installation required)
 
     * IDEs typically have built-in Maven support, so direct installation may not be needed.
 
@@ -38,6 +38,19 @@ Submodules are located at the Modules directory.
     * The script (located in the *src/main/resources/script* directory) requires additional installation of dependencies with the following command: `pip install -r requirement.txt`
 
     * For Windows OS, installation of [Graphviz] (version 11) is also required if the workflow visualization script (*DAG.py*) is also executed
+
+### Building the simulator and web application together
+
+With a JDK (11 or newer), run one of these from the repository root:
+
+- Linux: `bash modules/install.sh` (portable Node.js download uses `wget` and `tar`).
+- Windows: `modules\install.bat` (portable Node.js download uses Windows PowerShell).
+
+The installers use the Maven Wrapper (`mvnw` / `mvnw.cmd`). To change the Maven version, update
+[`.mvn/wrapper/maven-wrapper.properties`](.mvn/wrapper/maven-wrapper.properties).
+Both installers read the exact Node.js version from [`.nvmrc`](.nvmrc). If that
+version or npm is unavailable, the installer offers to download portable Node.js
+for the build without changing the system installation.
 
 ### Running simulations using the IDE
 
@@ -57,7 +70,7 @@ Submodules are located at the Modules directory.
 
 Run the following command in the root of this module to compile the source code, run the tests, and package the compiled code into a JAR file:
 
-`mvn clean package`
+`./mvnw clean package` (Linux) or `mvnw.cmd clean package` (Windows).
 
 To execute a user-defined simulation, run the following command in the root directory (version and main class may vary):
 
@@ -67,7 +80,7 @@ To execute a user-defined simulation, run the following command in the root dire
 
 Run the following command to generate the documentation for the simulator's java API (it will be generated in the *target/site/apidocs* subfolder of the main directory):
 
-`mvn javadoc:javadoc`
+`./mvnw javadoc:javadoc` (Linux) or `mvnw.cmd javadoc:javadoc` (Windows).
 
 ### Examples
 
@@ -79,8 +92,7 @@ The code examples can be found in the following package:
 [Eclipse]: https://www.eclipse.org/downloads/
 [IntelliJ]: https://www.jetbrains.com/idea/download
 [JDK]: https://www.oracle.com/java/technologies/javase/jdk11-archive-downloads.html
-[Maven]: https://maven.apache.org/download.cgi
-[Installation]: https://maven.apache.org/install.html
+[Maven Wrapper]: https://maven.apache.org/tools/wrapper/
 [Python]: https://www.python.org/downloads/
 [Graphviz]: https://graphviz.org/download/
 The project currently consists of five modules; for further details please follow the links provided below:

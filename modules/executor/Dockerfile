@@ -4,7 +4,7 @@ FROM openjdk:11.0.11-jre-slim
 WORKDIR /usr/src/app
 
 # Copy your application files
-COPY target/dissect-cf-fog-executor-1.0.0-SNAPSHOT.jar /usr/src/app/dissect-cf-fog-executor-1.0.0-SNAPSHOT.jar
+COPY target/dissect-cf-fog-executor.jar /usr/src/app/dissect-cf-fog-executor.jar
 # Copy the start script into the container
 COPY start.sh /usr/src/app/start.sh
 

@@ -43,19 +43,22 @@ if %JAVA_VERSION% LSS 11 (
     exit /b 1
 )
 
-rem 2. Use installed tools, or offer portable Maven and Node.js.
+rem 2. Read the required Node.js version and use it for the webapp builds.
 pushd "%~dp0"
 if errorlevel 1 exit /b %errorlevel%
 
-where mvn >nul 2>&1
-if not errorlevel 1 goto :check_npm
-set "STEP=setting up Maven"
-call :setup_maven
-if errorlevel 1 goto :failed
-
-:check_npm
+set "NODE_VERSION="
+for /f "delims=" %%v in ('powershell -NoProfile -NonInteractive -Command "$v=(Get-Content -Raw -LiteralPath '..\.nvmrc' -ErrorAction Stop).TrimEnd([char]13,[char]10); if ($v -cmatch '^\d+\.\d+\.\d+$') { $v }" 2^>nul') do set "NODE_VERSION=v%%v"
+if not defined NODE_VERSION (
+    >&2 echo .nvmrc must contain an exact Node.js version.
+    popd
+    exit /b 1
+)
+set "INSTALLED_NODE="
+for /f "delims=" %%v in ('node --version 2^>nul') do set "INSTALLED_NODE=%%v"
 where npm >nul 2>&1
-if not errorlevel 1 goto :build
+if not errorlevel 1 if "%INSTALLED_NODE%"=="%NODE_VERSION%" goto :build
+echo Node.js %NODE_VERSION% with npm is required.
 set "STEP=setting up Node.js and npm"
 call :setup_npm
 if errorlevel 1 goto :failed
@@ -68,17 +71,17 @@ set "STEP=opening the root Maven project"
 cd /d "%~dp0.."
 if errorlevel 1 goto :failed
 echo Installing root Maven project...
-set "STEP=root Maven build (mvn clean install)"
+set "STEP=root Maven build (mvnw clean install)"
 rem Do not override the Java release set in pom.xml.
-call mvn clean install
+call "%~dp0..\mvnw.cmd" clean install
 if errorlevel 1 goto :failed
 
 set "STEP=opening the executor directory"
 cd /d "%~dp0executor"
 if errorlevel 1 goto :failed
 echo Installing executor...
-set "STEP=executor Maven build (mvn clean package)"
-call mvn clean package
+set "STEP=executor Maven build (mvnw clean package)"
+call "%~dp0..\mvnw.cmd" clean package
 if errorlevel 1 goto :failed
 
 set "STEP=opening the webapp frontend directory"
@@ -111,38 +114,20 @@ set "INSTALL_EXIT_CODE=%errorlevel%"
 popd
 exit /b %INSTALL_EXIT_CODE%
 
-:setup_maven
-echo Maven not found.
-set "MAVEN_CHOICE="
-set /p "MAVEN_CHOICE=Download a portable Maven version? (Y/N): "
-if /I not "%MAVEN_CHOICE%"=="Y" (
-    >&2 echo Please install Maven manually and re-run this script.
-    exit /b 1
-)
-set "MAVEN_VERSION=3.8.4"
-set "TOOL_URL=https://archive.apache.org/dist/maven/maven-3/%MAVEN_VERSION%/binaries/apache-maven-%MAVEN_VERSION%-bin.zip"
-call :download_tool
-if errorlevel 1 exit /b %errorlevel%
-set "MAVEN_HOME=%TOOL_DIR%\apache-maven-%MAVEN_VERSION%"
-if not exist "%MAVEN_HOME%\bin\mvn.cmd" exit /b 1
-set "PATH=%MAVEN_HOME%\bin;%PATH%"
-echo Temporary Maven setup complete.
-exit /b 0
-
 :setup_npm
-echo npm not found.
+echo The configured Node.js version with npm was not found on PATH.
 set "NPM_CHOICE="
 set /p "NPM_CHOICE=Download a portable Node.js version with npm? (Y/N): "
 if /I not "%NPM_CHOICE%"=="Y" (
-    >&2 echo Please install Node.js and npm manually and re-run this script.
+    >&2 echo Please install Node.js %NODE_VERSION% with npm and re-run this script.
     exit /b 1
 )
-set "NODE_VERSION=v16.14.0"
 set "NODE_DIST=node-%NODE_VERSION%-win-x64"
 set "TOOL_URL=https://nodejs.org/dist/%NODE_VERSION%/%NODE_DIST%.zip"
 call :download_tool
 if errorlevel 1 exit /b %errorlevel%
 set "NODE_HOME=%TOOL_DIR%\%NODE_DIST%"
+if not exist "%NODE_HOME%\node.exe" exit /b 1
 if not exist "%NODE_HOME%\npm.cmd" exit /b 1
 set "PATH=%NODE_HOME%;%PATH%"
 echo Temporary Node.js and npm setup complete.
@@ -153,5 +138,5 @@ set "TOOL_DIR=%TEMP%\dissect-install-%RANDOM%-%RANDOM%"
 mkdir "%TOOL_DIR%"
 if errorlevel 1 exit /b %errorlevel%
 echo Downloading %TOOL_URL%...
-powershell -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $zip=Join-Path $env:TOOL_DIR 'tool.zip'; Invoke-WebRequest -UseBasicParsing -Uri $env:TOOL_URL -OutFile $zip; Expand-Archive -LiteralPath $zip -DestinationPath $env:TOOL_DIR"
+powershell -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $zip=Join-Path $env:TOOL_DIR 'tool.zip'; Invoke-WebRequest -UseBasicParsing -Uri $env:TOOL_URL -OutFile $zip; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, $env:TOOL_DIR)"
 exit /b %errorlevel%

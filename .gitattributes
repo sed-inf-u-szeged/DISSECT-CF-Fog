@@ -1,1 +1,4 @@
 *.sh text eol=lf
+mvnw text eol=lf
+mvnw.cmd text eol=crlf
+.nvmrc text eol=lf
