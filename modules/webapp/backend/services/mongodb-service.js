@@ -655,7 +655,7 @@ async function addAdminConfiguration(configuration) {
 async function getAdminConfigurations() {
     const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
     try {
-        return await client.db(config.databaseName).collection(config.configurationAdminCollectionName).find().toArray();
+        return await client.db(config.databaseName).collection(config.configurationAdminCollectionName).find({ configFiles: { $exists: true } }).toArray();
     } catch (e) {
         console.log('mongodb-service: getAdminConfigurations() error:' + e.message);
         throw e;
@@ -668,7 +668,7 @@ async function getAdminConfigurations() {
 async function getAdminConfigurationById(id) {
     const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
     try {
-        return await client.db(config.databaseName).collection(config.configurationAdminCollectionName).findOne(new mongodb.ObjectId(id))
+        return await client.db(config.databaseName).collection(config.configurationAdminCollectionName).findOne({ _id: new mongodb.ObjectId(id), configFiles: { $exists: true } });
     } catch (e) {
         console.log('mongodb-service: getAdminConfigurations() error:' + e.message);
         throw e;

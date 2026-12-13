@@ -47,6 +47,12 @@
       <span class="nav-label">Manage Users</span>
     </div>
   </div>
+  <div mat-list-item routerLink="/email-settings" class="menu-item" routerLinkActive="active" *ngIf="tokenService.getUser()?.role === 'admin'">
+    <div class="nav-item">
+      <i class="fa fa-envelope fa-2x nav-icon" aria-hidden="true"></i>
+      <span class="nav-label">Email Settings</span>
+    </div>
+  </div>
   <div mat-list-item routerLink="/login"  class="menu-item"
     (click)="tokenService.signOut()">
     <div class="nav-item">

@@ -22,6 +22,7 @@
     "jsonwebtoken": "^8.5.1",
     "lodash": "^4.17.20",
     "mongodb": "^3.7.3",
+    "nodemailer": "^6.9.13",
     "morgan": "^1.10.0",
     "mysql2": "^2.2.5",
     "node-dir": "^0.1.17",

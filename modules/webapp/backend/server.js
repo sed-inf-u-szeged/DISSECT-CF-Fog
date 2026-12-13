@@ -8,6 +8,10 @@ const configRoute = require('./routes/configuration-route');
 const authorizationRoute = require('./routes/auth-route');
 const userRoute = require('./routes/user-route');
 const propertiesRoute = require('./routes/properties-route');
+const emailSettingsRoute = require('./routes/email-settings-route');
+
+// services
+const { processPendingJobNotifications } = require('./services/email-service');
 
 const app = express();
 app.use(morgan('dev'));
@@ -57,6 +61,7 @@ app.use('/auth', authorizationRoute);
 app.use('/user', userRoute);
 app.use('/configuration', configRoute);
 app.use('/properties', propertiesRoute);
+app.use('/email-settings', emailSettingsRoute);
 
 // Error message when the response not found
 app.use((req, res, next) => {
@@ -79,6 +84,14 @@ const port = 3000;
 const server = http.createServer(app);
 runMigrations().then(() => {
   server.listen(port);
+
+  // Periodically check for finished jobs and send email notifications if enabled
+  const NOTIFICATION_POLL_INTERVAL_MS = Number(process.env.NOTIFICATION_POLL_INTERVAL_MS) || 30000;
+  setInterval(() => {
+    processPendingJobNotifications().catch(err => {
+      console.error('email-service: polling error', err);
+    });
+  }, NOTIFICATION_POLL_INTERVAL_MS);
 }).catch(error => {
   console.error('migrations: startup failed', error);
   process.exitCode = 1;

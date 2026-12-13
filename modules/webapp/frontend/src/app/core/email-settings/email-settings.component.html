@@ -1,0 +1,51 @@
+<div class="email-settings-container">
+  <h2>Email notifications</h2>
+
+  <form [formGroup]="form" (ngSubmit)="save()">
+    <mat-slide-toggle formControlName="enabled">
+      Enable job-completion email notifications
+    </mat-slide-toggle>
+
+    <div class="email-settings-grid">
+      <div class="templates-column">
+        <h3>Pre-made templates</h3>
+        <button
+          mat-stroked-button
+          type="button"
+          *ngFor="let t of predefinedTemplates"
+          (click)="applyTemplate(t.id)">
+          {{ t.label }}
+        </button>
+
+        <h3>Available placeholders</h3>
+        <div class="placeholder-list">
+          <div class="placeholder-item" *ngFor="let p of placeholders">
+            <div class="placeholder-key">{{ '{{' + p.key + '}}' }}</div>
+            <div class="placeholder-desc">{{ p.description }}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="editor-column">
+        <mat-form-field appearance="outline" class="full-width">
+          <mat-label>Subject template</mat-label>
+          <input matInput formControlName="subjectTemplate" />
+        </mat-form-field>
+
+        <mat-form-field appearance="outline" class="full-width code-field">
+          <mat-label>HTML body template</mat-label>
+          <textarea
+            matInput
+            rows="15"
+            formControlName="bodyHtmlTemplate"
+            class="code-textarea"
+          ></textarea>
+        </mat-form-field>
+
+        <button mat-raised-button color="primary" type="submit" [disabled]="isSaving">
+          Save
+        </button>
+      </div>
+    </div>
+  </form>
+</div>

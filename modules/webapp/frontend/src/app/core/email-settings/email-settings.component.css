@@ -1,0 +1,67 @@
+.email-settings-container {
+  padding: 16px;
+}
+
+.email-settings-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.templates-column {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.placeholder-list {
+  max-height: 300px;
+  overflow-y: auto;
+  border: 1px solid #ddd;
+  padding: 8px;
+  border-radius: 4px;
+}
+
+.placeholder-item {
+  margin-bottom: 8px;
+}
+
+.placeholder-key {
+  font-family: monospace;
+  font-weight: 600;
+}
+
+.placeholder-desc {
+  font-size: 12px;
+  color: #555;
+}
+
+.editor-column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.full-width {
+  width: 100%;
+}
+
+.code-textarea {
+  font-family: monospace;
+}
+
+@media (min-width: 960px) {
+  .email-settings-grid {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+
+  .templates-column {
+    flex: 0 0 260px;
+  }
+
+  .editor-column {
+    flex: 1;
+  }
+}

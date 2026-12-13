@@ -95,6 +95,8 @@ The discrete-event, core [simulator module] focusing on the interoperation and a
 
 An Angular-based [web application module] that can be used to set up a simulation and its parameters without programming.
 
+**Email notifications:** The web app can send email notifications when simulation jobs finish (DONE/FAILED). To configure sending with the Docker Postfix container or an external SMTP server, see [Email setup](docs/email-setup.md).
+
 #### 3. Executor
 
 A Spring Boot-based [executor module] that is able to load and execute configurations stored in a MongoDB, created by the [web application module].

@@ -10,6 +10,7 @@ import { AdminConfigurationsComponent } from './core/admin-configurations/admin-
 import { AlgorithmUploadComponent } from './core/algorithm-upload/algorithm-upload.component';
 import { CustomAlgorithmsComponent } from './core/custom-algorithms/custom-algorithms.component';
 import { UserManagementComponent } from './core/user-management/user-management.component';
+import { EmailSettingsComponent } from './core/email-settings/email-settings.component';
 import { JobsHubComponent } from './core/jobs-hub/jobs-hub.component';
 import { JobLogsRedirectComponent } from './core/jobs-hub/job-logs-redirect.component';
 
@@ -26,6 +27,7 @@ const routes: Routes = [
   { path: 'algorithm-upload', component: AlgorithmUploadComponent, canActivate: [AuthGuard] },
   { path: 'custom-algorithm', component: CustomAlgorithmsComponent, canActivate: [AuthGuard] },
   { path: 'manage-users', component: UserManagementComponent, canActivate: [AuthGuard, AdminGuard] },
+  { path: 'email-settings', component: EmailSettingsComponent, canActivate: [AuthGuard, AdminGuard] },
 ];
 
 @NgModule({
