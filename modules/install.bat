@@ -1,8 +1,7 @@
 @echo off
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
 
-rem We use the value the JAVACMD environment variable, if defined
-rem and then try JAVA_HOME
+rem 1. Find Java and verify that a JDK 11 or newer is available.
 set "_JAVACMD=%JAVACMD%"
 if "%_JAVACMD"=="" (
   if not "%JAVA_HOME%"=="" (
@@ -14,7 +13,7 @@ if "%_JAVACMD%"=="" set _JAVACMD=java
 rem Parses x out of 1.x; for example 8 out of java version 1.8.0_xx
 rem Otherwise, parses the major version; 9 out of java version 9-ea
 set JAVA_VERSION=0
-for /f "tokens=3" %%g in ('%_JAVACMD% -Xms32M -Xmx32M -version 2^>^&1 ^| findstr /i "version"') do (
+for /f "tokens=3" %%g in ('call "%_JAVACMD%" -Xms32M -Xmx32M -version 2^>^&1 ^| findstr /i "version"') do (
   set JAVA_VERSION=%%g
 )
 set JAVA_VERSION=%JAVA_VERSION:"=%
@@ -27,133 +26,132 @@ for /f "delims=.-_ tokens=1-2" %%v in ("%JAVA_VERSION%") do (
 )
 
 
-rem Check if java is JDK
-rem Check if javac (Java compiler) is available
-for /f "tokens=*" %%i in ('javac -version 2^>nul') do set JDK=true
+set "JDK="
+set "_JAVACCMD=javac"
+if defined JAVA_HOME if exist "%JAVA_HOME%\bin\javac.exe" set "_JAVACCMD=%JAVA_HOME%\bin\javac.exe"
+for /f "tokens=*" %%i in ('call "%_JAVACCMD%" -version 2^>nul') do set JDK=true
 if not defined JDK (
-    call Please install Java JDK 11+ and re-run this script.
-    pause
+    >&2 echo Please install Java JDK 11+ and re-run this script.
     exit /b 1
 ) else (
     echo Java JDK is installed.
 )
 
-rem Check if java version is 11 or higher
 if %JAVA_VERSION% LSS 11 (
     echo Java version 11 or higher is required.
     echo Please install JDK 11 or higher and re-run this script.
-    pause
     exit /b 1
 )
 
-goto :start
+rem 2. Use installed tools, or offer portable Maven and Node.js.
+pushd "%~dp0"
+if errorlevel 1 exit /b %errorlevel%
 
-rem Function to download and set up Maven temporarily
-:setup_maven
-    echo Maven not found.
-    echo Would you like to download a portable Maven version? (Y/N)
-    set /p MAVEN_CHOICE="> "
-    if /I "%MAVEN_CHOICE%"=="Y" (
-        echo Downloading Maven...
-        set MAVEN_VERSION=3.8.4
-        set MAVEN_BASE_URL=https://downloads.apache.org/maven/maven-3/%MAVEN_VERSION%/binaries
-        set MAVEN_FILE=apache-maven-%MAVEN_VERSION%-bin.zip
+where mvn >nul 2>&1
+if not errorlevel 1 goto :check_npm
+set "STEP=setting up Maven"
+call :setup_maven
+if errorlevel 1 goto :failed
 
-        rem Create a temporary directory for Maven
-        set TEMP_DIR=%TEMP%\maven_temp
-        mkdir %TEMP_DIR%
-        cd %TEMP_DIR%
+:check_npm
+where npm >nul 2>&1
+if not errorlevel 1 goto :build
+set "STEP=setting up Node.js and npm"
+call :setup_npm
+if errorlevel 1 goto :failed
 
-        rem Download and extract Maven
-        powershell -command "(New-Object Net.WebClient).DownloadFile('%MAVEN_BASE_URL%/%MAVEN_FILE%', '%TEMP_DIR%\%MAVEN_FILE%')"
-        powershell Expand-Archive -Path '%TEMP_DIR%\%MAVEN_FILE%' -DestinationPath '%TEMP_DIR%'
-
-        rem Set up Maven environment variable
-        set MAVEN_HOME=%TEMP_DIR%\apache-maven-%MAVEN_VERSION%
-        set PATH=%MAVEN_HOME%\bin;%PATH%
-        echo Temporary Maven setup complete. Don't forget to add it to your system PATH later if needed.
-    ) else (
-        echo Please install Maven manually and re-run this script.
-        pause
-        exit /b 1
-    )
-    goto :eomi
-
-rem Function to download and set up npm temporarily
-:setup_npm
-    echo npm not found.
-    echo Would you like to download Node.js (which includes npm) temporarily? (Y/N)
-    set /p NPM_CHOICE="> "
-    if /I "%NPM_CHOICE%"=="Y" (
-        echo Downloading Node.js and npm...
-        set NODE_VERSION=v16.14.0
-        set NODE_BASE_URL=https://nodejs.org/dist/%NODE_VERSION%/node-%NODE_VERSION%-win-x64.zip
-        set NODE_FILE=node-%NODE_VERSION%-win-x64.zip
-
-        rem Create a temporary directory for Node.js/npm
-        set TEMP_DIR=%TEMP%\node_temp
-        mkdir %TEMP_DIR%
-        cd %TEMP_DIR%
-
-        rem Download and extract Node.js/npm
-        powershell -command "(New-Object Net.WebClient).DownloadFile('%NODE_BASE_URL%', '%TEMP_DIR%\%NODE_FILE%')"
-        powershell Expand-Archive -Path '%TEMP_DIR%\%NODE_FILE%' -DestinationPath '%TEMP_DIR%'
-
-        rem Set up npm environment variable
-        set NODE_HOME=%TEMP_DIR%\node-%NODE_VERSION%-win-x64
-        set PATH=%NODE_HOME%;%NODE_HOME%\bin;%PATH%
-        echo Temporary Node.js and npm setup complete. Don't forget to add them to your system PATH later if needed.
-    ) else (
-        echo Please install npm manually and re-run this script.
-        pause
-        exit /b 1
-    )
-    goto :eonpmi
-
-:start
-rem Check if mvn (Maven) is installed correctly
-for /f "tokens=*" %%i in ('mvn -version 2^>nul') do set MAVEN_INSTALLED=true
-if not defined MAVEN_INSTALLED (
-    call :setup_maven
-) else (
-    echo Maven is already installed.
-)
-
-:eomi
-
-rem Check if npm (Node.js) is installed correctly
-for /f "tokens=*" %%i in ('npm -v 2^>nul') do set NPM_INSTALLED=true
-if not defined NPM_INSTALLED (
-    call :setup_npm
-) else (
-    echo npm is already installed.
-)
-
-:eonpmi
-
-rem Run the script to install the dependencies
+:build
+rem 3. Build the simulator, executor and frontend; install backend dependencies.
 echo Installing all the dependencies for the project
-echo This will take some time, please be patient
 
+set "STEP=opening the root Maven project"
+cd /d "%~dp0.."
+if errorlevel 1 goto :failed
 echo Installing root Maven project...
-cd ..
-call mvn clean install -Dmaven.compiler.source=%JAVA_VERSION% -Dmaven.compiler.target=%JAVA_VERSION%
-cd modules
+set "STEP=root Maven build (mvn clean install)"
+rem Do not override the Java release set in pom.xml.
+call mvn clean install
+if errorlevel 1 goto :failed
 
+set "STEP=opening the executor directory"
+cd /d "%~dp0executor"
+if errorlevel 1 goto :failed
 echo Installing executor...
-cd ./executor
-call mvn clean package -Dmaven.compiler.source=%JAVA_VERSION% -Dmaven.compiler.target=%JAVA_VERSION%
-cd ..
+set "STEP=executor Maven build (mvn clean package)"
+call mvn clean package
+if errorlevel 1 goto :failed
 
+set "STEP=opening the webapp frontend directory"
+cd /d "%~dp0webapp\frontend"
+if errorlevel 1 goto :failed
 echo Installing webapp frontend...
-cd ./webapp/frontend
+set "STEP=frontend dependency installation (npm install)"
 call npm install
+if errorlevel 1 goto :failed
+set "STEP=frontend build (npm run build)"
 call npm run build
-cd ../..
+if errorlevel 1 goto :failed
 
+set "STEP=opening the webapp backend directory"
+cd /d "%~dp0webapp\backend"
+if errorlevel 1 goto :failed
 echo Installing webapp backend...
-cd ./webapp/backend
+set "STEP=backend dependency installation (npm install)"
 call npm install
+if errorlevel 1 goto :failed
 
 echo All dependencies installed successfully!
-pause
+popd
+exit /b 0
+
+rem Cleanup and optional tool setup.
+:failed
+set "INSTALL_EXIT_CODE=%errorlevel%"
+>&2 echo Installation failed while %STEP% [exit code %INSTALL_EXIT_CODE%].
+popd
+exit /b %INSTALL_EXIT_CODE%
+
+:setup_maven
+echo Maven not found.
+set "MAVEN_CHOICE="
+set /p "MAVEN_CHOICE=Download a portable Maven version? (Y/N): "
+if /I not "%MAVEN_CHOICE%"=="Y" (
+    >&2 echo Please install Maven manually and re-run this script.
+    exit /b 1
+)
+set "MAVEN_VERSION=3.8.4"
+set "TOOL_URL=https://archive.apache.org/dist/maven/maven-3/%MAVEN_VERSION%/binaries/apache-maven-%MAVEN_VERSION%-bin.zip"
+call :download_tool
+if errorlevel 1 exit /b %errorlevel%
+set "MAVEN_HOME=%TOOL_DIR%\apache-maven-%MAVEN_VERSION%"
+if not exist "%MAVEN_HOME%\bin\mvn.cmd" exit /b 1
+set "PATH=%MAVEN_HOME%\bin;%PATH%"
+echo Temporary Maven setup complete.
+exit /b 0
+
+:setup_npm
+echo npm not found.
+set "NPM_CHOICE="
+set /p "NPM_CHOICE=Download a portable Node.js version with npm? (Y/N): "
+if /I not "%NPM_CHOICE%"=="Y" (
+    >&2 echo Please install Node.js and npm manually and re-run this script.
+    exit /b 1
+)
+set "NODE_VERSION=v16.14.0"
+set "NODE_DIST=node-%NODE_VERSION%-win-x64"
+set "TOOL_URL=https://nodejs.org/dist/%NODE_VERSION%/%NODE_DIST%.zip"
+call :download_tool
+if errorlevel 1 exit /b %errorlevel%
+set "NODE_HOME=%TOOL_DIR%\%NODE_DIST%"
+if not exist "%NODE_HOME%\npm.cmd" exit /b 1
+set "PATH=%NODE_HOME%;%PATH%"
+echo Temporary Node.js and npm setup complete.
+exit /b 0
+
+:download_tool
+set "TOOL_DIR=%TEMP%\dissect-install-%RANDOM%-%RANDOM%"
+mkdir "%TOOL_DIR%"
+if errorlevel 1 exit /b %errorlevel%
+echo Downloading %TOOL_URL%...
+powershell -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $zip=Join-Path $env:TOOL_DIR 'tool.zip'; Invoke-WebRequest -UseBasicParsing -Uri $env:TOOL_URL -OutFile $zip; Expand-Archive -LiteralPath $zip -DestinationPath $env:TOOL_DIR"
+exit /b %errorlevel%

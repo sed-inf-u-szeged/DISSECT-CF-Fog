@@ -1,125 +1,107 @@
 #!/bin/bash
 
-
-# Use the JAVA_CMD environment variable if defined, otherwise try JAVA_HOME
-if [ -n "$JAVACMD" ]; then
-  _JAVACMD="$JAVACMD"
-elif [ -n "$JAVA_HOME" ] && [ -x "$JAVA_HOME/bin/java" ]; then
-  _JAVACMD="$JAVA_HOME/bin/java"
-else
-  _JAVACMD="java"
-fi
-
-# Parse Java version
-JAVA_VERSION=0
-java_version_output=$("$_JAVACMD" -Xms32M -Xmx32M -version 2>&1 | grep -i version)
-JAVA_VERSION=$(echo "$java_version_output" | awk -F '"' '{print $2}' | awk -F[.-] '{print ($1 == "1" ? $2 : $1)}')
-
-# Check if Java is JDK (if javac command is available)
-if command -v javac &> /dev/null; then
-  echo "Java JDK is installed."
-else
-  echo "Please install Java JDK 11+ and re-run this script."
-  exit 1
-fi
-
-# Check if Java version is 11 or higher
-if [ "$JAVA_VERSION" -lt 11 ]; then
-  echo "Java version 11 or higher is required."
-  echo "Please install JDK 11 or higher and re-run this script."
-  exit 1
-fi
-
-# Function to download and set up Maven temporarily
-setup_maven() {
-  echo "Maven not found."
-  read -p "Would you like to download a portable Maven version? (Y/N) " MAVEN_CHOICE
-  if [[ "$MAVEN_CHOICE" =~ ^[Yy]$ ]]; then
-    echo "Downloading Maven..."
-    MAVEN_VERSION=3.8.4
-    MAVEN_BASE_URL=https://downloads.apache.org/maven/maven-3/$MAVEN_VERSION/binaries
-    MAVEN_FILE=apache-maven-$MAVEN_VERSION-bin.tar.gz
-
-    # Create a temporary directory for Maven
-    TEMP_DIR=$(mktemp -d)
-    cd "$TEMP_DIR" || exit
-
-    # Download and extract Maven
-    wget "$MAVEN_BASE_URL/$MAVEN_FILE"
-    tar -xzf "$MAVEN_FILE"
-    
-    # Set up Maven environment variable
-    export MAVEN_HOME="$TEMP_DIR/apache-maven-$MAVEN_VERSION"
-    export PATH="$MAVEN_HOME/bin:$PATH"
-    echo "Temporary Maven setup complete. Don't forget to add it to your system PATH later if needed."
-  else
-    echo "Please install Maven manually and re-run this script."
-    exit 1
-  fi
+fail() {
+  local status=$1
+  shift
+  printf 'Installation failed while %s [exit code %s].\n' "$*" "$status" >&2
+  exit "$status"
 }
 
-# Function to download and set up npm temporarily
-setup_npm() {
-  echo "npm not found."
-  read -p "Would you like to download Node.js (which includes npm) temporarily? (Y/N) " NPM_CHOICE
-  if [[ "$NPM_CHOICE" =~ ^[Yy]$ ]]; then
-    echo "Downloading Node.js and npm..."
-    NODE_VERSION=v16.14.0
-    NODE_BASE_URL=https://nodejs.org/dist/$NODE_VERSION
-    NODE_FILE=node-$NODE_VERSION-linux-x64.tar.gz
+# 1. Find the project from the script location, not the current directory.
+script_dir=${BASH_SOURCE[0]%/*}
+if [[ "$script_dir" == "${BASH_SOURCE[0]}" ]]; then
+  script_dir=.
+fi
+MODULES_DIR=$(cd -- "$script_dir" && pwd -P) || fail $? 'finding the modules directory'
+ROOT_DIR=$(cd -- "$MODULES_DIR/.." && pwd -P) || fail $? 'finding the root Maven project'
 
-    # Create a temporary directory for Node.js/npm
-    TEMP_DIR=$(mktemp -d)
-    cd "$TEMP_DIR" || exit
+# 2. Find Java and verify that a JDK 11 or newer is available.
+if [[ -n "$JAVACMD" ]]; then
+  java_cmd=$JAVACMD
+elif [[ -n "$JAVA_HOME" && -x "$JAVA_HOME/bin/java" ]]; then
+  java_cmd=$JAVA_HOME/bin/java
+else
+  java_cmd=java
+fi
 
-    # Download and extract Node.js/npm
-    wget "$NODE_BASE_URL/$NODE_FILE"
-    tar -xzf "$NODE_FILE"
-    
-    # Set up npm environment variable
-    export NODE_HOME="$TEMP_DIR/node-$NODE_VERSION-linux-x64"
-    export PATH="$NODE_HOME/bin:$PATH"
-    echo "Temporary Node.js and npm setup complete. Don't forget to add them to your system PATH later if needed."
-  else
-    echo "Please install npm manually and re-run this script."
-    exit 1
-  fi
+javac_cmd=javac
+if [[ -n "$JAVA_HOME" && -x "$JAVA_HOME/bin/javac" ]]; then
+  javac_cmd=$JAVA_HOME/bin/javac
+fi
+
+java_version_output=$("$java_cmd" -Xms32M -Xmx32M -version 2>&1) || fail $? 'checking Java (install JDK 11 or higher)'
+if [[ "$java_version_output" =~ version[[:space:]]+\"(1\.)?([0-9]+) ]]; then
+  java_version=${BASH_REMATCH[2]}
+else
+  fail 1 'determining the Java version (install JDK 11 or higher)'
+fi
+"$javac_cmd" -version >/dev/null 2>&1 || fail $? 'checking javac (install JDK 11 or higher)'
+if (( java_version < 11 )); then
+  fail 1 'checking Java (JDK 11 or higher is required)'
+fi
+
+# 3. Use installed tools, or offer portable Maven and Node.js.
+read_choice() {
+  local tool=$1 choice
+  read -r -p "Download a portable $tool version? (Y/N) " choice || return 1
+  [[ "$choice" =~ ^[Yy]$ ]]
 }
 
-# Check if Maven is installed
-if command -v mvn &> /dev/null; then
-  echo "Maven is already installed."
-else
-  setup_maven
+tool_dir=
+cleanup() {
+  if [[ -n "$tool_dir" ]]; then
+    rm -rf -- "$tool_dir"
+  fi
+}
+trap cleanup EXIT
+
+install_portable_tool() {
+  local url=$1 distribution=$2 executable=$3
+  if [[ -z "$tool_dir" ]]; then
+    tool_dir=$(mktemp -d "${TMPDIR:-/tmp}/dissect-install.XXXXXXXX") || return $?
+  fi
+  local archive="$tool_dir/$distribution.tar.gz"
+  printf 'Downloading %s...\n' "$url"
+  wget -O "$archive" "$url" || return $?
+  tar -xzf "$archive" -C "$tool_dir" || return $?
+  [[ -x "$tool_dir/$distribution/bin/$executable" ]] || return 1
+}
+
+if ! command -v mvn >/dev/null 2>&1; then
+  read_choice Maven || fail 1 'locating Maven (install it manually and re-run the script)'
+  maven_version=3.8.4
+  maven_dist=apache-maven-$maven_version
+  install_portable_tool "https://archive.apache.org/dist/maven/maven-3/$maven_version/binaries/$maven_dist-bin.tar.gz" "$maven_dist" mvn || fail $? 'setting up portable Maven'
+  export MAVEN_HOME="$tool_dir/$maven_dist"
+  export PATH="$MAVEN_HOME/bin:$PATH"
 fi
 
-# Check if npm is installed
-if command -v npm &> /dev/null; then
-  echo "npm is already installed."
-else
-  setup_npm
+if ! command -v npm >/dev/null 2>&1; then
+  read_choice Node.js || fail 1 'locating Node.js and npm (install them manually and re-run the script)'
+  node_version=v16.14.0
+  case $(uname -m) in
+    x86_64) node_arch=x64 ;;
+    aarch64|arm64) node_arch=arm64 ;;
+    *) fail 1 'setting up portable Node.js (install Node.js and npm manually on this architecture)' ;;
+  esac
+  node_dist=node-$node_version-linux-$node_arch
+  install_portable_tool "https://nodejs.org/dist/$node_version/$node_dist.tar.gz" "$node_dist" npm || fail $? 'setting up portable Node.js and npm'
+  export PATH="$tool_dir/$node_dist/bin:$PATH"
 fi
 
-# Install project dependencies
-echo "Installing all the dependencies for the project. This will take some time, please be patient."
+run_step() {
+  local step=$1 directory=$2
+  shift 2
+  printf '%s...\n' "$step"
+  (cd -- "$directory" && "$@") || fail $? "$step"
+}
 
-echo "Installing root Maven project..."
-cd .. || exit
-mvn clean install -Dmaven.compiler.source="$JAVA_VERSION" -Dmaven.compiler.target="$JAVA_VERSION"
-cd modules || exit
+# 4. Build the simulator, executor and frontend; install backend dependencies.
+# Keep the Java release declared in the Maven projects.
+run_step 'Building the root Maven project' "$ROOT_DIR" mvn clean install
+run_step 'Building the executor' "$MODULES_DIR/executor" mvn clean package
+run_step 'Installing frontend dependencies' "$MODULES_DIR/webapp/frontend" npm install
+run_step 'Building the frontend' "$MODULES_DIR/webapp/frontend" npm run build
+run_step 'Installing backend dependencies' "$MODULES_DIR/webapp/backend" npm install
 
-echo "Installing executor..."
-cd ./executor || exit
-mvn clean package -Dmaven.compiler.source="$JAVA_VERSION" -Dmaven.compiler.target="$JAVA_VERSION"
-cd ..
-
-echo "Installing webapp..."
-cd ./webapp/frontend || exit
-npm install
-npm run build
-cd ../..
-
-cd ./webapp/backend || exit
-npm install
-
-echo "All dependencies installed successfully!"
+printf 'All dependencies installed successfully!\n'
