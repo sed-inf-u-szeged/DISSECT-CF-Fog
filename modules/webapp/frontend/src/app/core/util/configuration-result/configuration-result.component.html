@@ -1,5 +1,8 @@
 <br>
 <br>
+<div *ngIf="configurationResult?.err && !showSpinner" class="config-api-error" role="alert">
+  <p>{{ configurationResult.err }}</p>
+</div>
 <div *ngIf="selectedSimulation && !showSpinner;" id="controls">
   <button id="prevButton" (click)="stepBackward()" mat-raised-button>Prev</button>
   <h1 id="simulationName"> {{ 'Simulation' + ' ' + (selectedSimulationNumber + 1)}}</h1>

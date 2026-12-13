@@ -1,3 +1,15 @@
+.config-api-error {
+  margin: 0 1rem 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: 4px;
+  background: rgba(200, 0, 0, 0.08);
+  color: #b00020;
+}
+
+.config-api-error p {
+  margin: 0;
+}
+
 .spinner-wrapper {
   position: fixed;
   width: 100%;

@@ -2,7 +2,8 @@ import {Injectable} from '@angular/core';
 import {ServerSideConfigurationObject} from '../../../models/configuration';
 import {HttpClient, HttpHeaders} from '@angular/common/http';
 import {Observable} from 'rxjs';
-import {shareReplay} from 'rxjs/operators';
+import { catchError, shareReplay } from 'rxjs/operators';
+import { of } from 'rxjs';
 import {TokenStorageService} from '../../token-storage/token-storage.service';
 import {
   ConfigurationFile,
@@ -44,7 +45,16 @@ export class UserConfigurationService {
     console.log(xmlBaseConfigs);
     this.configObservable = this.http
       .post<ConfigurationResult>(SERVER_URL + 'configuration', JSON.stringify(xmlBaseConfigs), httpOptions)
-      .pipe(shareReplay(1));
+      .pipe(
+        catchError((err) => {
+          const msg =
+            err.error && err.error.message
+              ? err.error.message
+              : 'Could not create configuration.';
+          return of({ err: msg, config: null } as ConfigurationResult);
+        }),
+        shareReplay(1)
+      );
   }
 
   /**

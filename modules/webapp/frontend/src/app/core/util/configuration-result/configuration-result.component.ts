@@ -48,7 +48,14 @@ export class ConfigurationResultComponent implements OnInit {
         res => {
           this.configurationResult = res;
         }
-      )
+      );
+
+      if (!this.configurationResult?.config || this.configurationResult.err) {
+        this.showSpinner = false;
+        this.showActions.emit();
+        this.changeDetectorRef.detectChanges();
+        return;
+      }
 
       // Check whether all of the simulations are processed or not
       let allSimulationProcessed = this.areAllSimulationProcessed();
