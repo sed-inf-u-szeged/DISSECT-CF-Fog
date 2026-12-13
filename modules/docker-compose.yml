@@ -11,6 +11,17 @@ services:
       - mongo_data:/data/db
     command: ["mongod", "--bind_ip_all"]
 
+  # Internal SMTP relay; no host port is published.
+  postfix:
+    image: boky/postfix
+    container_name: postfix
+    restart: always
+    environment:
+      POSTFIX_myhostname: dissect.local
+      # The bundled relay is private and does not have a trusted TLS certificate.
+      POSTFIX_smtpd_tls_security_level: none
+      ALLOWED_SENDER_DOMAINS: "${SMTP_SENDER_DOMAINS:-dissect.local}"
+
   # Node.js Backend Service
   node-backend:
     build:
@@ -21,6 +32,12 @@ services:
       - "3000:3000"
     depends_on:
       - mongodb
+      - postfix
+    environment:
+      SMTP_HOST: "${SMTP_HOST:-postfix}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      MAIL_FROM: "${MAIL_FROM:-no-reply@dissect.local}"
+      NOTIFICATION_POLL_INTERVAL_MS: "${NOTIFICATION_POLL_INTERVAL_MS:-30000}"
 
   # Angular Frontend Service
   angular-frontend:
