@@ -162,7 +162,7 @@ router.post('/ownAlgorithmConfiguration', [authJwt.verifyToken], async (req, res
     }
   });
 
-  return res.status(201)
+  return res.status(201).json({ message: 'Simulation submitted successfully.' });
 })
 
 /**
