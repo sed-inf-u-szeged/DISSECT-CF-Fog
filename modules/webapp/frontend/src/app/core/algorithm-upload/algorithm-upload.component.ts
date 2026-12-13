@@ -145,14 +145,19 @@ export class AlgorithmUploadComponent implements OnInit {
             nickname: this.nickname.nativeElement.value
           };
           this.algorithmUploadConfigurationService.sendJobWithOwnAlgorithm(configFileIds).subscribe(
-            response => {
-              console.log(response)
+            () => {
+              this.snackBar.open('Uploaded successfully.', 'Close', {
+                duration: 3000
+              });
             },
-            error => console.log(error)
+            (error) => {
+              const msg =
+                error.error && error.error.message
+                  ? error.error.message
+                  : 'Could not submit the custom algorithm job.';
+              this.snackBar.open(msg, 'Close', { duration: 6000 });
+            }
           );
-          this.snackBar.open('uploaded successfully!', 'Close', {
-            duration: 3000
-          });
         });
     }
   }
