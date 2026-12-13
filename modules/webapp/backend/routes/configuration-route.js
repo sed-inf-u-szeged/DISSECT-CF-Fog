@@ -1,5 +1,6 @@
 const express = require('express');
 const authJwt = require("..//middleware/auth-jwt");
+const authRole = require("..//middleware/auth-role");
 const router = express.Router({caseSensitive:true});
 const { isEmpty } = require('lodash');
 const Parser = require("fast-xml-parser").j2xParser;
@@ -20,6 +21,13 @@ router.post('/', [authJwt.verifyToken], async (req, res) => {
 
   for (let config of req.body) {
     configs.push(config.configuration);
+  }
+
+  try {
+    await mongodb.assertUserCanQueueSimulation(req.userId, configs.length);
+  } catch (quotaErr) {
+    const code = quotaErr.statusCode || 500;
+    return res.status(code).json({ message: quotaErr.message, code: quotaErr.code });
   }
 
   // Creates the simulator jobs one by one and adds their id to the jobs array
@@ -45,12 +53,23 @@ router.post('/', [authJwt.verifyToken], async (req, res) => {
 
     const job = await mongodb.addJob({
       user: req.userId,
-      simulatorJobStatus: "SUBMITTED",
+      simulatorJobStatus: "QUEUED",
       configFiles: configFiles,
       createdDate: new Date().toISOString()
     })
 
     jobs.push(job.insertedId);
+
+    // log that a new job was queued
+    await mongodb.addJobLog({
+      userId: req.userId,
+      jobId: job.insertedId,
+      eventType: 'QUEUED',
+      source: 'configuration',
+      meta: {
+        configFiles
+      }
+    });
   }
 
   const new_config_id = await mongodb.addConfiguration({
@@ -63,6 +82,17 @@ router.post('/', [authJwt.verifyToken], async (req, res) => {
 
   const config = await mongodb.getConfigurationById(new_config_id);
 
+  // high-level configuration created event
+  await mongodb.addJobLog({
+    userId: req.userId,
+    eventType: 'CONFIG_CREATED',
+    source: 'configuration',
+    meta: {
+      configurationId: new_config_id,
+      jobs
+    }
+  });
+
   return res.status(201).json({config: config, err: null});
 });
 
@@ -72,6 +102,13 @@ router.post('/', [authJwt.verifyToken], async (req, res) => {
  * 
  */
 router.post('/ownAlgorithmConfiguration', [authJwt.verifyToken], async (req, res) => {
+  try {
+    await mongodb.assertUserCanQueueSimulation(req.userId, 1);
+  } catch (quotaErr) {
+    const code = quotaErr.statusCode || 500;
+    return res.status(code).json({ message: quotaErr.message, code: quotaErr.code });
+  }
+
   console.log(req.body.code)
   let configFiles = {};
   configFiles["APPLIANCES_FILE"] = req.body.ApplicationId;
@@ -88,7 +125,7 @@ router.post('/ownAlgorithmConfiguration', [authJwt.verifyToken], async (req, res
 
     const job = await mongodb.addJob({
       user: req.userId,
-      simulatorJobStatus: "SUBMITTED",
+      simulatorJobStatus: "QUEUED",
       configFiles: configFiles,
       createdDate: new Date().toISOString(),
       deviceCode: req.body.deviceCode,
@@ -111,8 +148,107 @@ router.post('/ownAlgorithmConfiguration', [authJwt.verifyToken], async (req, res
   });
   
   console.log(configFiles);
+
+  // log that a custom algorithm job was queued
+  await mongodb.addJobLog({
+    userId: req.userId,
+    jobId: job.insertedId,
+    eventType: 'QUEUED',
+    source: 'ownAlgorithmConfiguration',
+    meta: {
+      configFiles,
+      adminConfigId: req.body.adminConfigId,
+      nickname: req.body.nickname
+    }
+  });
+
   return res.status(201)
 })
+
+/**
+ * List simulator jobs for the current user; admins see all jobs (summary only).
+ */
+router.get('/jobs', [authJwt.verifyToken], async (req, res) => {
+  try {
+    const user = await mongodb.getUserById(req.userId);
+    const isAdmin = user && user.role === 'admin';
+    const pageNum = parseInt(req.query.page, 10) || 1;
+    const limitNum = parseInt(req.query.limit, 10) || 25;
+    const result = await mongodb.listSimulatorJobsSummary(req.userId, isAdmin, {
+      page: pageNum,
+      limit: limitNum
+    });
+    return res.status(200).json(result);
+  } catch (error) {
+    return res.status(500).json({ err: error.message });
+  }
+});
+
+/**
+ * Cancel a queued job or request cancellation of a running job (owner or admin).
+ */
+router.post('/jobs/:jobId/cancel', [authJwt.verifyToken], async (req, res) => {
+  try {
+    const user = await mongodb.getUserById(req.userId);
+    const isAdmin = user && user.role === 'admin';
+    const out = await mongodb.cancelSimulatorJob(req.params.jobId, req.userId, isAdmin);
+    if (!out.ok) {
+      return res.status(out.statusCode).json({ message: out.message });
+    }
+    return res.status(200).json({ ok: true, outcome: out.outcome });
+  } catch (error) {
+    return res.status(500).json({ err: error.message });
+  }
+});
+
+/**
+ * Admin endpoint to list job logs with optional filters.
+ */
+router.get('/job-logs', [authJwt.verifyToken, authRole.isAdmin], async (req, res) => {
+  try {
+    const {
+      userId,
+      jobId,
+      eventType,
+      from,
+      to,
+      page,
+      limit
+    } = req.query;
+
+    const filter = {};
+    if (userId) {
+      filter.userId = userId;
+    }
+    if (jobId) {
+      filter.jobId = jobId;
+    }
+    if (eventType) {
+      filter.eventType = eventType;
+    }
+    if (from || to) {
+      filter.timestamp = {};
+      if (from) {
+        filter.timestamp.$gte = from;
+      }
+      if (to) {
+        filter.timestamp.$lte = to;
+      }
+    }
+
+    const pageNum = parseInt(page, 10) || 1;
+    const limitNum = parseInt(limit, 10) || 50;
+
+    const result = await mongodb.getJobLogs(filter, {
+      page: pageNum,
+      limit: limitNum
+    });
+
+    return res.status(200).json(result);
+  } catch (error) {
+    return res.status(500).json({ err: error.message });
+  }
+});
 /**
  * Sends every row of the admincofigurations collection from the database to the frontend
  */

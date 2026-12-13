@@ -27,6 +27,7 @@ app.use((req, res, next) => {
 });
 
 const { backfillUsersSchema } = require('./scripts/backfill-users-schema');
+const { migrateSimulatorJobsStatus } = require('./scripts/migrate-simulator-jobs-status');
 const mongodb = require('mongodb');
 const config = require('./config/gen-config');
 
@@ -38,6 +39,13 @@ async function runMigrations() {
     if (!await migrations.findOne({ name })) {
       await backfillUsersSchema(client);
       await migrations.insertOne({ name, applied: true, appliedAt: new Date() });
+    }
+    const already = await migrations.findOne({ name: 'migrate-simulator-jobs-status' });
+    if (!already) {
+      console.log('migrations: running migrate-simulator-jobs-status');
+      await migrateSimulatorJobsStatus(client);
+      await migrations.insertOne({ name: 'migrate-simulator-jobs-status', applied: true, appliedAt: new Date() });
+      console.log('migrations: migrate-simulator-jobs-status applied');
     }
   } finally {
     await client.close();

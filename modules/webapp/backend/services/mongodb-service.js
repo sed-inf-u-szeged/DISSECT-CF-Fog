@@ -1,7 +1,7 @@
 const mongodb = require("mongodb");
 const stream = require("stream");
 const config = require("../config/gen-config");
-const { findUserByReference } = require("./mongo-identity");
+const { asObjectId, requireObjectId, idKey, referenceMatch, findUserByReference } = require("./mongo-identity");
 
 // Save the user to the database
 async function addUser(user) {
@@ -24,6 +24,279 @@ async function addUser(user) {
         return await client.db(config.databaseName).collection(config.userCollectionName).insertOne(userToInsert);
     } catch (e) {
         console.log('mongodb-service: addUser() error:' + e.message);
+        throw e;
+    } finally {
+        await client.close();
+    }
+}
+
+// Append a job lifecycle/audit log entry
+async function addJobLog(logEntry) {
+    const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
+    try {
+        const col = client.db(config.databaseName).collection(config.jobLogsCollectionName);
+        const entryToInsert = Object.assign(
+            {
+                timestamp: new Date().toISOString()
+            },
+            logEntry
+        );
+        return await col.insertOne(entryToInsert);
+    } catch (e) {
+        console.log('mongodb-service: addJobLog() error:' + e.message);
+        throw e;
+    } finally {
+        await client.close();
+    }
+}
+
+// Read job logs with basic filtering and pagination for admin views
+async function getJobLogs(filter = {}, options = {}) {
+    const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
+    try {
+        const col = client.db(config.databaseName).collection(config.jobLogsCollectionName);
+
+        const page = Math.max(1, options.page || 1);
+        const limit = Math.min(options.limit || 50, 200);
+        const skip = (page - 1) * limit;
+
+        const { userId, jobId, ...otherFilters } = filter;
+        const logFilter = { ...otherFilters };
+        if (jobId !== undefined) {
+            logFilter.jobId = logReferenceMatch(jobId);
+        }
+        if (userId !== undefined) {
+            const userMatch = logReferenceMatch(userId);
+            logFilter.$or = [{ userId: userMatch }, { user: userMatch }];
+        }
+
+        const cursor = col
+            .find(logFilter)
+            .sort({ timestamp: -1 })
+            .skip(skip)
+            .limit(limit);
+
+        const [items, total] = await Promise.all([
+            cursor.toArray(),
+            col.countDocuments(logFilter)
+        ]);
+
+        const enrichedItems = await enrichJobLogsWithUserEmails(client, items);
+
+        return {
+            items: enrichedItems,
+            total,
+            page,
+            limit
+        };
+    } catch (e) {
+        console.log('mongodb-service: getJobLogs() error:' + e.message);
+        throw e;
+    } finally {
+        await client.close();
+    }
+}
+
+function logReferenceMatch(value) {
+    if (typeof value !== 'string') {
+        throw new TypeError('Log reference filters must be strings');
+    }
+    return asObjectId(value) ? referenceMatch(value) : value;
+}
+
+async function enrichJobLogsWithUserEmails(client, items) {
+    if (!items || items.length === 0) {
+        return items;
+    }
+    const idStrings = new Set(items.flatMap(entry => [idKey(entry.userId), idKey(entry.user)]).filter(Boolean));
+    const objectIds = Array.from(idStrings, requireObjectId);
+    if (objectIds.length === 0) {
+        return items.map((entry) => ({
+            ...entry,
+            userEmail: typeof entry.user === 'string' && entry.user.includes('@') ? entry.user : null
+        }));
+    }
+    const usersCol = client.db(config.databaseName).collection(config.userCollectionName);
+    const users = await usersCol.find({ _id: { $in: objectIds } }).project({ email: 1 }).toArray();
+    const emailById = new Map(users.map((u) => [u._id.toString(), u.email]));
+    return items.map((entry) => {
+        let userEmail = typeof entry.user === 'string' && entry.user.includes('@') ? entry.user : null;
+        if (entry.userId != null) {
+            const k = idKey(entry.userId);
+            if (emailById.has(k)) {
+                userEmail = emailById.get(k);
+            }
+        }
+        if (!userEmail && entry.user != null) {
+            const k = idKey(entry.user);
+            if (emailById.has(k)) {
+                userEmail = emailById.get(k);
+            }
+        }
+        return { ...entry, userEmail: userEmail || null };
+    });
+}
+
+/**
+ * Ensures the user may queue the given number of new simulations (quota window matches executor Java logic).
+ */
+async function assertUserCanQueueSimulation(userId, jobsToAdd = 1) {
+    const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
+    try {
+        const usersCol = client.db(config.databaseName).collection(config.userCollectionName);
+        let user = await findUserByReference(usersCol, userId);
+        if (!user) {
+            const err = new Error('User not found');
+            err.statusCode = 401;
+            throw err;
+        }
+        const now = Date.now();
+        const resetMs = (user.resetPeriod ?? 30) * 24 * 60 * 60 * 1000;
+        const lastReset = typeof user.lastReset === 'number' ? user.lastReset : 0;
+        // A concurrent completion may already have reset the period and added usage.
+        if (now - lastReset > resetMs) {
+            await usersCol.updateOne(
+                { _id: user._id, lastReset: user.lastReset ?? null },
+                { $set: { totalRuntime: 0, simulationsRun: 0, lastReset: now } }
+            );
+            user = await usersCol.findOne({ _id: user._id }) ?? user;
+        }
+
+        const simulationsRun = user.simulationsRun ?? 0;
+        const totalRuntime = user.totalRuntime ?? 0;
+        const maxRuntime = user.maxRuntime ?? 0;
+        if (maxRuntime > 0 && totalRuntime >= maxRuntime) {
+            const err = new Error(
+                'You have used all simulation run time allowed for your account in this period. Try again after the quota resets or contact an administrator.'
+            );
+            err.statusCode = 403;
+            err.code = 'QUOTA_RUNTIME';
+            throw err;
+        }
+
+        const maxSim = user.maxSimulations ?? 10;
+        if (simulationsRun + jobsToAdd > maxSim) {
+            const err = new Error(
+                'You have used all simulation runs allowed for your account in this period. Try again after the quota resets or contact an administrator.'
+            );
+            err.statusCode = 403;
+            err.code = 'QUOTA_SIMULATIONS';
+            throw err;
+        }
+    } finally {
+        await client.close();
+    }
+}
+
+/**
+ * Cancel a queued job (status CANCELLED) or request cancellation of a running job (cancelRequested).
+ * Returns the applied outcome, or a status code and message if nothing could be changed.
+ */
+async function cancelSimulatorJob(jobId, requesterUserId, requesterIsAdmin) {
+    const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
+    try {
+        const coll = client.db(config.databaseName).collection(config.simulationCollectionName);
+        let oid;
+        try {
+            oid = new mongodb.ObjectId(jobId);
+        } catch (e) {
+            return { ok: false, statusCode: 400, message: 'Invalid job id' };
+        }
+        const reqId = idKey(requesterUserId);
+        // Re-read if a worker claimed/completed the job or another request changed it.
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const job = await coll.findOne({ _id: oid });
+            if (!job) {
+                return { ok: false, statusCode: 404, message: 'Job not found' };
+            }
+            if (!requesterIsAdmin && (!reqId || idKey(job.user) !== reqId)) {
+                return { ok: false, statusCode: 403, message: 'Not allowed to cancel this job' };
+            }
+            const status = job.simulatorJobStatus;
+            if (status !== 'QUEUED' && status !== 'RUNNING') {
+                return { ok: false, statusCode: 400, message: 'Job is not active' };
+            }
+
+            const queued = status === 'QUEUED';
+            const outcome = queued ? 'cancelled' : 'requested';
+            if (!queued && job.cancelRequested === true) {
+                return { ok: true, outcome };
+            }
+
+            const filter = { _id: oid, simulatorJobStatus: status };
+            if (!queued) {
+                filter.cancelRequested = { $ne: true };
+            }
+            const set = queued
+                ? { simulatorJobStatus: 'CANCELLED', cancelRequested: false }
+                : { cancelRequested: true };
+            const update = await coll.updateOne(filter, { $set: set });
+            if (update.matchedCount === 0) {
+                continue;
+            }
+
+            await addJobLog({
+                userId: job.user,
+                jobId: oid,
+                eventType: queued ? 'CANCELLED' : 'CANCEL_REQUESTED',
+                source: 'api',
+                meta: { requestedBy: requesterUserId }
+            });
+            return { ok: true, outcome };
+        }
+        return { ok: false, statusCode: 409, message: 'Job state changed. Reload and try again.' };
+    } finally {
+        await client.close();
+    }
+}
+
+/**
+ * Paginated list of simulator jobs (summary fields only).
+ */
+async function listSimulatorJobsSummary(userId, isAdmin, options = {}) {
+    const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
+    try {
+        const page = Math.max(1, options.page || 1);
+        const limit = Math.min(options.limit || 25, 100);
+        const skip = (page - 1) * limit;
+        const coll = client.db(config.databaseName).collection(config.simulationCollectionName);
+        const filter = isAdmin ? {} : { user: referenceMatch(userId) };
+        const [items, total] = await Promise.all([
+            coll
+                .find(filter)
+                .project({
+                    user: 1,
+                    simulatorJobStatus: 1,
+                    createdDate: 1,
+                    nickname: 1,
+                    cancelRequested: 1
+                })
+                .sort({ createdDate: -1 })
+                .skip(skip)
+                .limit(limit)
+                .toArray(),
+            coll.countDocuments(filter)
+        ]);
+        const userIds = [...new Set(items.map((j) => idKey(j.user)).filter(Boolean))];
+        let emailById = new Map();
+        if (userIds.length > 0) {
+            const usersCol = client.db(config.databaseName).collection(config.userCollectionName);
+            const oids = userIds.map(requireObjectId);
+            const users = await usersCol.find({ _id: { $in: oids } }).project({ email: 1 }).toArray();
+            emailById = new Map(users.map((u) => [u._id.toString(), u.email]));
+        }
+        const rows = items.map((j) => ({
+            _id: j._id ? j._id.toString() : '',
+            simulatorJobStatus: j.simulatorJobStatus,
+            createdDate: j.createdDate,
+            nickname: j.nickname,
+            cancelRequested: j.cancelRequested === true,
+            userId: idKey(j.user),
+            userEmail: emailById.get(idKey(j.user)) || null
+        }));
+        return { items: rows, total, page, limit };
+    } catch (e) {
+        console.log('mongodb-service: listSimulatorJobsSummary() error:' + e.message);
         throw e;
     } finally {
         await client.close();
@@ -339,9 +612,9 @@ async function getResourceFiles(){
 // Save the given job to the database
 async function addJob(job) {
     const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
-    job.user = new mongodb.ObjectId(job.user);
     try {
-        return await client.db(config.databaseName).collection(config.simulationCollectionName).insertOne(job);
+        const jobToInsert = { ...job, user: requireObjectId(job.user) };
+        return await client.db(config.databaseName).collection(config.simulationCollectionName).insertOne(jobToInsert);
     } catch (e) {
         console.log('mongodb-service: addJob() error:' + e.message);
         throw e;
@@ -353,9 +626,9 @@ async function addJob(job) {
 // Save the configuration to the database
 async function addConfiguration(configuration) {
     const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
-    configuration.user = new mongodb.ObjectId(configuration.user);
     try {
-        return await client.db(config.databaseName).collection(config.configurationCollectionName).insertOne(configuration);
+        const configurationToInsert = { ...configuration, user: requireObjectId(configuration.user) };
+        return await client.db(config.databaseName).collection(config.configurationCollectionName).insertOne(configurationToInsert);
     } catch (e) {
         console.log('mongodb-service: addConfiguration() error:' + e.message);
         throw e;
@@ -485,7 +758,7 @@ async function getConfigurationsByUserId(id) {
     const client = await mongodb.MongoClient(config.connectionString, { useUnifiedTopology: true }).connect();
     try {
         return await client.db(config.databaseName).collection(config.configurationCollectionName).find({
-            user: new mongodb.ObjectId(id.toString())
+            user: referenceMatch(id)
         }).toArray();
     } catch (e) {
         console.log('mongodb-service: getConfigurationsByUserId() error:' + e.message);
@@ -558,6 +831,11 @@ module.exports = {
     updateUser,
     deleteUser,
     getAllUsers,
+    addJobLog,
+    getJobLogs,
+    assertUserCanQueueSimulation,
+    cancelSimulatorJob,
+    listSimulatorJobsSummary,
     getResourceFiles,
     getStrategyFile,
     addJob,

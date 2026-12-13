@@ -7,5 +7,6 @@ module.exports = {
   strategiesCollectionName: "strategies",
   simulationCollectionName: "simulator_jobs",
   configurationCollectionName: "configurations",
-  configurationAdminCollectionName: "admin_configurations"
+  configurationAdminCollectionName: "admin_configurations",
+  jobLogsCollectionName: "job_logs"
 };

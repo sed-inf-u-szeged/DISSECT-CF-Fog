@@ -1,23 +1,34 @@
 package hu.u_szeged.inf.fog.simulator.executor.dao;
 
 import hu.u_szeged.inf.fog.simulator.executor.dao.model.SimulatorJobDataObject;
-import hu.u_szeged.inf.fog.simulator.executor.dao.model.User;
 import hu.u_szeged.inf.fog.simulator.executor.model.SimulatorJob;
 import hu.u_szeged.inf.fog.simulator.executor.model.SimulatorJobStatus;
 import hu.u_szeged.inf.fog.simulator.executor.model.filetype.ResultFileType;
 import hu.u_szeged.inf.fog.simulator.util.result.SimulatorJobResult;
 import java.io.File;
+import java.time.Instant;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import org.bson.Document;
+import org.bson.types.ObjectId;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Component;
+
+import static com.mongodb.client.model.Filters.and;
+import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Updates.combine;
+import static com.mongodb.client.model.Updates.inc;
+import static com.mongodb.client.model.Updates.set;
 
 
 @Component
@@ -34,60 +45,150 @@ public class SimulatorJobDao {
     @NonNull
     private final SimulatorJobSaverGridFsDao saverGridFsDao;
 
+    /**
+     * Atomically claims the first non-running job using MongoDB findAndModify (get-and-set).
+     * Queries for status QUEUED and sets it to RUNNING in one atomic operation.
+     */
     public SimulatorJob retrieveNextAvailableJob() {
-        var submittedCriteria = Criteria.where(JOB_STATUS_FIELD_NAME).is(SimulatorJobStatus.SUBMITTED);
-        var jobCriteria = new Criteria().orOperator(submittedCriteria); 
+        var queuedCriteria = Criteria.where(JOB_STATUS_FIELD_NAME).is(SimulatorJobStatus.QUEUED);
+        var query = Query.query(queuedCriteria).with(JOB_SORTING);
 
-        var query = Query.query(jobCriteria).with(JOB_SORTING);
-        var updateStatus = Update.update(JOB_STATUS_FIELD_NAME, SimulatorJobStatus.PROCESSING);
-        var simulatorJobDo = mongoTemplate.findAndModify(query, updateStatus, SimulatorJobDataObject.class);
+        var update = new Update().set(JOB_STATUS_FIELD_NAME, SimulatorJobStatus.RUNNING);
 
+        var options = FindAndModifyOptions.options().returnNew(true).upsert(false);
+
+        var simulatorJobDo = mongoTemplate.findAndModify(query, update, options, SimulatorJobDataObject.class);
+
+        if (simulatorJobDo != null) {
+            logJobEvent(simulatorJobDo.getId(), simulatorJobDo.getUser(), SimulatorJobStatus.RUNNING, "executor");
+        }
+
+        return convertJobDataObjectToDomain(simulatorJobDo).orElse(null);
+    }
+
+    public Optional<SimulatorJob> findJobById(String id) {
+        var simulatorJobDo = mongoTemplate.findById(id, SimulatorJobDataObject.class);
         return convertJobDataObjectToDomain(simulatorJobDo);
+    }
+
+    public void saveSimulatorJobTimedOut(@NonNull String id) {
+        finishUnsuccessfulJob(id, SimulatorJobStatus.TIMEOUT);
+    }
+
+    public void saveSimulatorJobCancelled(@NonNull String id) {
+        var query = Query.query(runningJob(id).and("cancelRequested").is(true));
+        var update = new Update()
+                .set(JOB_STATUS_FIELD_NAME, SimulatorJobStatus.CANCELLED)
+                .set("cancelRequested", false);
+        var previousJob = mongoTemplate.findAndModify(query, update, SimulatorJobDataObject.class);
+        if (previousJob != null) {
+            logJobEvent(id, previousJob.getUser(), SimulatorJobStatus.CANCELLED, "executor");
+        }
+    }
+
+    private Criteria runningJob(String id) {
+        return Criteria.where(ID_FIELD_NAME).is(id).and(JOB_STATUS_FIELD_NAME).is(SimulatorJobStatus.RUNNING);
+    }
+
+    private Query runningJobWithoutCancellation(String id) {
+        return Query.query(runningJob(id).and("cancelRequested").ne(true));
     }
 
     public void saveSimulatorJobResult(@NonNull SimulatorJob job, @NonNull HashMap<ResultFileType, File> resultFiles,
             @NonNull SimulatorJobResult simulatorJobResult) {
         var savedDbFiles = saverGridFsDao.saveFiles(resultFiles);
-        var query = Query.query(Criteria.where(ID_FIELD_NAME).is(job.getId()));
         var update = Update.update("results", savedDbFiles).set("simulatorJobResult", simulatorJobResult)
-                .set(JOB_STATUS_FIELD_NAME, SimulatorJobStatus.PROCESSED);
-
-        mongoTemplate.updateFirst(query, update, SimulatorJobDataObject.class);
-
-
-        var userQuery = Query.query(Criteria.where("email").is(job.getUser()));
-        User user = mongoTemplate.findOne(userQuery, User.class);
-        if (user == null) {
+                .set(JOB_STATUS_FIELD_NAME, SimulatorJobStatus.DONE)
+                .set("cancelRequested", false);
+        var jobUpdate = mongoTemplate.updateFirst(runningJobWithoutCancellation(job.getId()), update, SimulatorJobDataObject.class);
+        if (jobUpdate.getMatchedCount() == 0) {
+            try {
+                saveSimulatorJobCancelled(job.getId());
+            } finally {
+                saverGridFsDao.deleteFiles(savedDbFiles.values());
+            }
             return;
         }
-        long lastResetTimestamp = user.getLastReset();
-        long resetPeriodDays = user.getResetPeriod();
 
-        //if the last reset time was more than resetPeriodDays ago, reset the totalRuntime
-        if (System.currentTimeMillis() - lastResetTimestamp > resetPeriodDays * 24 * 60 * 60 * 1000) {
-            var resetUpdate = new Update().set("totalRuntime", 0).set("simulationsRun", 0).set("lastReset", System.currentTimeMillis());
-            mongoTemplate.updateFirst(userQuery, resetUpdate, User.class);
+        logJobEvent(job.getId(), job.getUser(), SimulatorJobStatus.DONE, "executor");
+
+
+        if (accountUserQuota(job.getUser(), simulatorJobResult.getRuntime())) {
+            var completedJob = Query.query(Criteria.where(ID_FIELD_NAME).is(job.getId())
+                    .and(JOB_STATUS_FIELD_NAME).is(SimulatorJobStatus.DONE));
+            mongoTemplate.updateFirst(completedJob, Update.update("quotaAccountedAt", new Date()), SimulatorJobDataObject.class);
+        }
+    }
+
+    private boolean accountUserQuota(String owner, long runtimeSeconds) {
+        if (owner == null || !ObjectId.isValid(owner)) {
+            return false;
         }
 
+        // Use the raw collection so Mongo preserves the difference between BSON ObjectId and string IDs.
+        var users = mongoTemplate.getCollection("users");
+        var objectId = new ObjectId(owner);
+        var user = users.find(eq(ID_FIELD_NAME, objectId)).first();
+        if (user == null) {
+            user = users.find(eq(ID_FIELD_NAME, owner)).first();
+        }
+        if (user == null && !owner.equals(objectId.toHexString())) {
+            user = users.find(eq(ID_FIELD_NAME, objectId.toHexString())).first();
+        }
+        if (user == null) {
+            return false;
+        }
 
-        // Append to user's simulations run and total runtime
-        long additionalRuntime = simulatorJobResult.getRuntime();
-        var userUpdate = new Update()
-            .inc("simulationsRun", 1)
-            .inc("totalRuntime", additionalRuntime);
+        var userId = eq(ID_FIELD_NAME, user.get(ID_FIELD_NAME));
+        var storedLastReset = user.get("lastReset");
+        long lastReset = numberOrDefault(user, "lastReset", 0);
+        long now = System.currentTimeMillis();
+        long resetPeriod = TimeUnit.DAYS.toMillis(numberOrDefault(user, "resetPeriod", 30));
+        if (now - lastReset > resetPeriod) {
+            // Do not wipe activity if a concurrent submission/completion already reset this window.
+            users.updateOne(and(userId, eq("lastReset", storedLastReset)),
+                    combine(set("totalRuntime", 0), set("simulationsRun", 0), set("lastReset", now)));
+        }
 
-        mongoTemplate.updateFirst(userQuery, userUpdate, User.class);
+        var change = users.updateOne(userId, combine(inc("simulationsRun", 1), inc("totalRuntime", runtimeSeconds)));
+        return change.getMatchedCount() == 1;
+    }
+
+    private long numberOrDefault(Document document, String field, long fallback) {
+        var value = document.get(field);
+        return value instanceof Number ? ((Number) value).longValue() : fallback;
     }
 
     // TODO: refactor this method!
     public void saveSimulatorJobError(@NonNull String id, long numberOfCalculation) {
-        var query = Query.query(Criteria.where(ID_FIELD_NAME).is(id));
-        var update = Update.update(JOB_STATUS_FIELD_NAME, SimulatorJobStatus.FAILED);
-
-        mongoTemplate.updateFirst(query, update, SimulatorJobDataObject.class);
+        finishUnsuccessfulJob(id, SimulatorJobStatus.FAILED);
     }
 
-    private SimulatorJob convertJobDataObjectToDomain(SimulatorJobDataObject simulatorJobDo) {
+    private void finishUnsuccessfulJob(String id, SimulatorJobStatus status) {
+        var update = new Update().set(JOB_STATUS_FIELD_NAME, status).set("cancelRequested", false);
+        var previousJob = mongoTemplate.findAndModify(runningJobWithoutCancellation(id), update, SimulatorJobDataObject.class);
+        if (previousJob != null) {
+            logJobEvent(id, previousJob.getUser(), status, "executor");
+        } else {
+            saveSimulatorJobCancelled(id);
+        }
+    }
+
+    private void logJobEvent(String jobId, String user, SimulatorJobStatus status, String source) {
+        var log = new HashMap<String, Object>();
+        log.put("jobId", jobId);
+        if (user != null) {
+            log.put("user", user);
+        }
+        log.put("eventType", status.name());
+        log.put("timestamp", Instant.now().toString());
+        if (source != null) {
+            log.put("source", source);
+        }
+        mongoTemplate.insert(log, "job_logs");
+    }
+
+    private Optional<SimulatorJob> convertJobDataObjectToDomain(SimulatorJobDataObject simulatorJobDo) {
         return Optional.ofNullable(simulatorJobDo)
                 .map(job -> SimulatorJob.builder().id(job.getId()).user(job.getUser())
                         .deviceCode(job.getDeviceCode())
@@ -95,7 +196,7 @@ public class SimulatorJobDao {
                         .applicationCode(job.getApplicationCode())
                         .isApplicationCodeCustom(job.getIsApplicationCodeCustom())
                         .simulatorJobStatus(job.getSimulatorJobStatus())
-                        .configFiles(retrieverGridFsDao.retrieveFiles(job.getConfigFiles())).build())
-                .orElse(null);
+                        .cancelRequested(job.getCancelRequested())
+                        .configFiles(retrieverGridFsDao.retrieveFiles(job.getConfigFiles())).build());
     }
 }

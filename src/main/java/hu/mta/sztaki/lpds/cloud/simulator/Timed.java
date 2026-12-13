@@ -27,6 +27,8 @@
 package hu.mta.sztaki.lpds.cloud.simulator;
 
 import java.util.PriorityQueue;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 
 /**
  * This is the base class for the simulation, every class that should receive
@@ -284,7 +286,12 @@ public abstract class Timed implements Comparable<Timed> {
 	 * advances the time by one tick.
 	 */
 	public static void fire() {
+		fire(() -> false);
+	}
+
+	private static void fire(final BooleanSupplier cancellationRequested) {
 		while (!timedlist.isEmpty() && timedlist.peek().nextEvent == fireCounter) {
+			checkCancellation(cancellationRequested);
 			final Timed t = timedlist.poll();
 			t.underProcessing = true;
 			t.tick(fireCounter);
@@ -392,12 +399,31 @@ public abstract class Timed implements Comparable<Timed> {
 	 * unsubscribe() function.
 	 */
 	public static void simulateUntilLastEvent() {
+		simulateUntilLastEvent(() -> false);
+	}
+
+	/**
+	 * Runs until the final event, checking for cancellation between event callbacks.
+	 * A running callback must return before the event loop can stop.
+	 *
+	 * @param cancellationRequested whether the current simulation should stop
+	 * @throws CancellationException if cancellation has been requested
+	 */
+	public static void simulateUntilLastEvent(final BooleanSupplier cancellationRequested) {
 		long pnf = -1;
 		long cnf;
 		while ((cnf = getNextFire()) >= 0 && (cnf > pnf)) {
+			checkCancellation(cancellationRequested);
 			jumpTime(Long.MAX_VALUE);
-			fire();
+			fire(cancellationRequested);
 			pnf = cnf;
+		}
+		checkCancellation(cancellationRequested);
+	}
+
+	private static void checkCancellation(final BooleanSupplier cancellationRequested) {
+		if (cancellationRequested.getAsBoolean()) {
+			throw new CancellationException("Simulation was cancelled");
 		}
 	}
 

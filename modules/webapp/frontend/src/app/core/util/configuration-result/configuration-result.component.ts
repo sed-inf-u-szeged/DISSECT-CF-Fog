@@ -153,7 +153,7 @@ export class ConfigurationResultComponent implements OnInit {
    */
   public areAllSimulationProcessed (config = this.configurationResult.config) {
     for (const simulation of config.jobs) {
-      if (!['PROCESSED', 'FAILED'].includes(simulation.simulatorJobStatus)) {
+      if (!['DONE', 'FAILED', 'TIMEOUT', 'CANCELLED'].includes(simulation.simulatorJobStatus)) {
         return false;
       }
     }
@@ -169,7 +169,7 @@ export class ConfigurationResultComponent implements OnInit {
     this.changeDetectorRef.detectChanges();
 
     this.selectedSimulation = this.configurationResult.config.jobs[simulationNumber];
-    this.simulationError = this.selectedSimulation.simulatorJobStatus !== 'PROCESSED';
+    this.simulationError = this.selectedSimulation.simulatorJobStatus !== 'DONE';
     this.selectedSimulationData = JSON.stringify(this.selectedSimulation.simulatorJobResult);
 
     this.changeDetectorRef.detectChanges();

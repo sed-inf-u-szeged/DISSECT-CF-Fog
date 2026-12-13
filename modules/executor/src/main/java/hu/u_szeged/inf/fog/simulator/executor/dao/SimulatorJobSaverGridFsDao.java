@@ -3,6 +3,7 @@ package hu.u_szeged.inf.fog.simulator.executor.dao;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -11,6 +12,8 @@ import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.bson.types.ObjectId;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.gridfs.GridFsTemplate;
 import org.springframework.stereotype.Component;
 
@@ -38,6 +41,12 @@ public class SimulatorJobSaverGridFsDao {
         }
 
         return result;
+    }
+
+    public void deleteFiles(Collection<ObjectId> ids) {
+        if (!ids.isEmpty()) {
+            gridFsTemplate.delete(Query.query(Criteria.where("_id").in(ids)));
+        }
     }
 
     protected ObjectId saveFile(String contentType, File file) {

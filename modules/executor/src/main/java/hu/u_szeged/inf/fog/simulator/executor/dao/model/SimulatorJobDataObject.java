@@ -34,6 +34,7 @@ public class SimulatorJobDataObject {
     private String isDeviceCodeCustom;
     private String applicationCode;
     private String isApplicationCodeCustom;
+    private Boolean cancelRequested;
 
     @CreatedDate
     private LocalDateTime createdDate;

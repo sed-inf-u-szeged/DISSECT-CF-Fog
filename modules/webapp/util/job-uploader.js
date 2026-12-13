@@ -40,7 +40,7 @@ async function main() {
         const createdDate = new Date().toISOString();
         const result = await client.db("dissect").collection("simulator_jobs").insertOne({
             user: "null",
-            simulatorJobStatus: "SUBMITTED",
+            simulatorJobStatus: "QUEUED",
             configFiles: {
                 APPLIANCES_FILE: new mongodb.ObjectId(applications._id),
                 DEVICES_FILE: new mongodb.ObjectId(devices._id),

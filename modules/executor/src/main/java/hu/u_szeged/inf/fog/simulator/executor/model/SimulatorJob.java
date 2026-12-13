@@ -25,6 +25,7 @@ public class SimulatorJob {
     private String isDeviceCodeCustom;
     private String applicationCode;
     private String isApplicationCodeCustom;
+    private Boolean cancelRequested;
 
     public boolean isValid() {
         return Stream.of(ConfigFileType.values()).map(configFiles::containsKey).allMatch(Boolean::booleanValue);
