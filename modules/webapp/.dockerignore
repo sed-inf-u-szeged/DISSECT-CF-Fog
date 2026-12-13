@@ -1,4 +1,16 @@
+# Never send host node_modules into the image build context.
+# Windows junctions/symlinks under util/node_modules (e.g. mongo-setup) cause:
+#   archive/tar: unknown file mode ?rwxr-xr-x
 **/node_modules
+
+npm-debug.log*
+.npm
+
+# Backend image does not COPY this tree; excluding speeds context upload.
+frontend/
+
+.git
+.idea
 
 # Keep the host initialization marker out of fresh images.
 util/created.lock
