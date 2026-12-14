@@ -2,6 +2,7 @@
 import csv
 import importlib.metadata
 import json
+import os
 import sys
 import time
 
@@ -10,6 +11,7 @@ from build_mobility_windows import FEATURES, RADIUS, project, read_json, require
 from mobility_learning import fit_scaler, transform_x
 from mobility_online_buffer import REFERENCE
 from train_mobility_lstm import make_model
+from mobility_training_runtime import fresh_training_model
 
 ARCHITECTURE = ["Input(8,6)", "LSTM(32)", "Dense(16,relu)", "Dense(2,linear)"]
 
@@ -21,8 +23,10 @@ def version_name(request_number):
 
 def tensorflow_runtime():
     import tensorflow as tf
+    threads = int(os.environ.get("MOBILITY_TF_THREADS", "2"))
+    require(1 <= threads <= 8, "MOBILITY_TF_THREADS must be from 1 to 8")
     tf.config.threading.set_inter_op_parallelism_threads(1)
-    tf.config.threading.set_intra_op_parallelism_threads(2)
+    tf.config.threading.set_intra_op_parallelism_threads(threads)
     tf.keras.utils.set_random_seed(42)
     tf.config.experimental.enable_op_determinism()
     return tf
@@ -94,51 +98,52 @@ class OnlineLstm:
                         scaler_fit=("LATEST_MATURE_REQUEST_ONLY" if snapshot.get("window_selection") == "LATEST_MATURE_WINDOWS"
                                     else "REQUEST_PREFIX_ONLY"), wall_time_limit_s=120,
                         quality_gate="NOT_APPLIED", active=False,
+                        training_runtime="RESET_REUSE_COMPILED_TRAINER_V1",
                         versions=dict(python=sys.version.split()[0], numpy=np.__version__, tensorflow=tf.__version__,
                                       keras=importlib.metadata.version("keras")))
         write_json(directory / "training.json", metadata)
         started = time.monotonic()
         try:
-            tf.keras.utils.set_random_seed(42)
-            scaler = fit_scaler(data)
-            scaler.update(feature_names=FEATURES, target_names=["delta_east_m", "delta_north_m"],
-                          fit_cutoff_sim_ms=request.requested_at_sim_ms, request_sha256=metadata["request_sha256"],
-                          projection=dict(name="fixed_reference_equirectangular", earth_radius_m=RADIUS,
-                                          reference_latitude_deg=REFERENCE[0], reference_longitude_deg=REFERENCE[1]))
-            x = transform_x(data["x"], scaler)
-            y = (data["y"] / scaler["y_scale_m"]).astype(np.float32)
-            model = make_model(tf)
-            require(model.count_params() == 5554, "Unexpected LSTM architecture")
-            rng = np.random.default_rng(42)
-            with (directory / "history.csv").open("x", encoding="utf-8", newline="") as stream:
-                writer = csv.writer(stream)
-                writer.writerow(["epoch", "train_scaled_mse"])
-                for epoch in range(1, 21):
-                    total = 0.0
-                    order = rng.permutation(len(x))
-                    for offset in range(0, len(x), 32):
-                        require(time.monotonic() - started <= 120, "Online training time limit exceeded")
-                        indices = order[offset:offset + 32]
-                        model.reset_metrics()
-                        loss = float(model.train_on_batch(x[indices], y[indices], return_dict=True)["loss"])
-                        require(np.isfinite(loss), "Non-finite training loss")
-                        total += loss * len(indices)
-                    writer.writerow([epoch, total / len(x)])
-                    stream.flush()
-            write_json(directory / "preprocessing.json", scaler)
-            model.save(directory / "model.keras")
-            metadata.update(status="COMPLETE", parameters=5554, elapsed_seconds=time.monotonic() - started,
-                            artifact_sha256={name: sha256(directory / name)
-                                             for name in ("model.keras", "preprocessing.json", "history.csv")})
-            write_json(directory / "training.json", metadata)
-            saved = cls.load(tf, directory)
-            before = np.asarray(model(x, training=False)) * scaler["y_scale_m"]
-            after = saved.predict_delta(data["x"])
-            require(np.allclose(before, after, rtol=1e-6, atol=1e-6), "Reloaded model/scaler predictions differ")
-            metadata.update(reload_check="PASSED")
-            write_json(directory / "training.json", metadata)
-            saved.metadata = metadata
-            return saved
+            with fresh_training_model(tf, "LSTM", make_model) as model:
+                tf.keras.utils.set_random_seed(42)
+                scaler = fit_scaler(data)
+                scaler.update(feature_names=FEATURES, target_names=["delta_east_m", "delta_north_m"],
+                              fit_cutoff_sim_ms=request.requested_at_sim_ms, request_sha256=metadata["request_sha256"],
+                              projection=dict(name="fixed_reference_equirectangular", earth_radius_m=RADIUS,
+                                              reference_latitude_deg=REFERENCE[0], reference_longitude_deg=REFERENCE[1]))
+                x = transform_x(data["x"], scaler)
+                y = (data["y"] / scaler["y_scale_m"]).astype(np.float32)
+                require(model.count_params() == 5554, "Unexpected LSTM architecture")
+                rng = np.random.default_rng(42)
+                with (directory / "history.csv").open("x", encoding="utf-8", newline="") as stream:
+                    writer = csv.writer(stream)
+                    writer.writerow(["epoch", "train_scaled_mse"])
+                    for epoch in range(1, 21):
+                        total = 0.0
+                        order = rng.permutation(len(x))
+                        for offset in range(0, len(x), 32):
+                            require(time.monotonic() - started <= 120, "Online training time limit exceeded")
+                            indices = order[offset:offset + 32]
+                            model.reset_metrics()
+                            loss = float(model.train_on_batch(x[indices], y[indices], return_dict=True)["loss"])
+                            require(np.isfinite(loss), "Non-finite training loss")
+                            total += loss * len(indices)
+                        writer.writerow([epoch, total / len(x)])
+                        stream.flush()
+                write_json(directory / "preprocessing.json", scaler)
+                model.save(directory / "model.keras")
+                metadata.update(status="COMPLETE", parameters=5554, elapsed_seconds=time.monotonic() - started,
+                                artifact_sha256={name: sha256(directory / name)
+                                                 for name in ("model.keras", "preprocessing.json", "history.csv")})
+                write_json(directory / "training.json", metadata)
+                saved = cls.load(tf, directory)
+                before = np.asarray(model(x, training=False)) * scaler["y_scale_m"]
+                after = saved.predict_delta(data["x"])
+                require(np.allclose(before, after, rtol=1e-6, atol=1e-6), "Reloaded model/scaler predictions differ")
+                metadata.update(reload_check="PASSED")
+                write_json(directory / "training.json", metadata)
+                saved.metadata = metadata
+                return saved
         except BaseException as error:
             metadata.update(status="FAILED", error=str(error), elapsed_seconds=time.monotonic() - started)
             write_json(directory / "training.json", metadata)

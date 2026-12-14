@@ -1,3 +1,6 @@
+import {taskBytesLabel} from '../../shared/task-bytes';
+import {SimulationSetupComponent} from '../simulation-setup/simulation-setup.component';
+import {pythonPreference} from '../../shared/app-preferences';
 import {MobilityReadinessComponent} from '../mobility-readiness/mobility-readiness.component';
 import {CommonModule} from '@angular/common';
 import {Component, ElementRef, EventEmitter, OnDestroy, OnInit, Output, ViewChild} from '@angular/core';
@@ -11,21 +14,22 @@ import {NodeLoadViewComponent} from '../node-load-view/node-load-view.component'
 import {MobilityMapComponent} from '../mobility-map/mobility-map.component';
 import {MobilityLoad, MobilityNode, MobilityObservation, PositionPrediction} from '../../shared/MobilityRun';
 import {MapTrack,lastKnownIndex} from '../../shared/mobility-map';
+import {LivePositionErrors,PositionErrorPoint} from '../../shared/position-errors';
+import {PositionErrorsComponent} from '../position-errors/position-errors.component';
+import {MobilityMethod} from '../../shared/MobilityRun';
 
-@Component({selector:'app-mobility-launcher',standalone:true,imports:[CommonModule,FormsModule,NodeLoadViewComponent,MobilityMapComponent,MobilityReadinessComponent],
+@Component({selector:'app-mobility-launcher',standalone:true,imports:[CommonModule,FormsModule,SimulationSetupComponent,NodeLoadViewComponent,MobilityMapComponent,MobilityReadinessComponent,PositionErrorsComponent],
   templateUrl:'./mobility-launcher.component.html',styleUrls:['./mobility-launcher.component.scss']})
 export class MobilityLauncherComponent implements OnInit, OnDestroy {
+  taskBytesLabel=taskBytesLabel;
   @Output() started = new EventEmitter<void>();
   @Output() dismissed = new EventEmitter<void>();
-  strategy: '' | 'random-walk' | 'nomadic' = '';
-  config: MobilityRunConfig = {deviceWorkload:'constant',infrastructure:'hungary-cities',cityPlacement:'distributed',cityCoverageKm:20,strategy:'random-walk',devices:9,models:['IMM/Kalman','XGBoost','TCN'],minutes:120,drainMinutes:1440,seed:42,
-    latitude:47.73,longitude:18.27,speedMin:2,speedMax:6,radius:800,speed:4.1,
-    waypoints:[[0,0],[1600,0],[1600,600]],repeatRoute:false};
-  readonly cities = ['Sopron_fog2','Szombathely_fog2','Gyor_fog1','Szeged_fog2','Pecs_fog2',
-    'Kecskemet_fog1','Miskolc_fog2','Debrecen_fog2','Gyongyos_fog1'];
-  waypointsText = '0,0\n1600,0\n1600,600';
-  pythonExecutable = '';
   previewModel = 'selected';
+  private positionErrors=new LivePositionErrors();
+  errorChartRows:PositionErrorPoint[]=[];
+  errorComparisonRows:PositionErrorPoint[]=[];
+  errorMethods:MobilityMethod[]=['HoldPosition','ConstantVelocity','LSTM'];
+  @ViewChild('liveErrors') liveErrors?:ElementRef<HTMLElement>;
   private mobilityStatuses:MobilityLiveEvent[]=[];
   get readiness() {
     const pending=this.mobilityStatuses.filter(e=>e.device_id===this.selectedDevice && e.time_ms!<=this.replayTime).at(-1);
@@ -35,7 +39,7 @@ export class MobilityLauncherComponent implements OnInit, OnDestroy {
   selectedNodeId='';
   mapNodes:MobilityNode[]=[];
   mapTracks:MapTrack[]=[];
-  mapLoads:Pick<MobilityLoad,'node'|'waiting_assignment_bytes'|'running_tasks'|'completed_tasks'>[]=[];
+  mapLoads:Pick<MobilityLoad,'node'|'waiting_assignment_bytes'|'running_tasks'|'completed_tasks'|'running_task_bytes'|'completed_task_bytes'>[]=[];
   mapForecast?:PositionPrediction;
   showTruth=false;
   // Explicit retrospective overlay: use only a received observation at the
@@ -58,15 +62,10 @@ export class MobilityLauncherComponent implements OnInit, OnDestroy {
   @ViewChild('liveMobility') liveMobility?:ElementRef<HTMLElement>;
   @ViewChild('liveLoad') liveLoad?:ElementRef<HTMLElement>;
   @ViewChild('liveNodes') liveNodes?:ElementRef<HTMLElement>;
-  showSection(section:'mobility'|'load'|'nodes'):void {
-    const target=section==='mobility'?this.liveMobility:section==='load'?this.liveLoad:this.liveNodes;
+  showSection(section:'mobility'|'errors'|'load'|'nodes'):void {
+    const target=section==='mobility'?this.liveMobility:section==='errors'?this.liveErrors:section==='load'?this.liveLoad:this.liveNodes;
     target?.nativeElement.scrollIntoView({behavior:'smooth',block:'start'});
   }
-  modelEnabled = {'IMM/Kalman':true, XGBoost:true, TCN:true};
-  readonly additionalModels = ['IMM/Kalman', 'XGBoost', 'TCN'] as const;
-  loadModelEnabled = {LSTM:false, TCN:false, GRU:false, PatchTST:false};
-  readonly loadModels = ['LSTM', 'TCN', 'GRU', 'PatchTST'] as const;
-  loadProfile: 'candidate' | 'observe' = 'candidate';
   state: MobilityJobState = {stage:'IDLE',active:false};
   submitting = false;
   error = '';
@@ -118,8 +117,9 @@ export class MobilityLauncherComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void { this.subscriptions.unsubscribe(); if(this.timer) clearInterval(this.timer); }
   private clearPreview(): void {
     this.meta=undefined;this.latest=undefined;this.load=undefined;this.points.clear();this.frames.clear();
-    this.devices=[];this.observed=0;this.mapObservations.clear();this.mapNodes=[];this.mapTracks=[];this.mapLoads=[];this.mapForecast=undefined;this.selectedNodeId='';
+    this.devices=[];this.selectedDevice=0;this.observed=0;this.mapObservations.clear();this.mapNodes=[];this.mapTracks=[];this.mapLoads=[];this.mapForecast=undefined;this.selectedNodeId='';
     this.mobilityStatuses=[];
+    this.positionErrors=new LivePositionErrors();this.errorChartRows=[];this.errorComparisonRows=[];
     this.frameHistory.clear();this.loadHistory=[];this.loadStream=new LiveNodeLoad();this.nodeLoad=undefined;this.nodeStatuses=[];
     this.following=true;this.replayTime=0;this.latestTime=0;this.lastSequence=0;this.previewFailed=false;
     this.previewForecast=undefined;this.pathWindowMinutes=10;this.showTruth=false;
@@ -127,6 +127,7 @@ export class MobilityLauncherComponent implements OnInit, OnDestroy {
   receiveState(state: MobilityJobState): void {
     if (state.id!==this.state.id) this.clearPreview();
     this.state=state;
+    this.errorMethods=['HoldPosition','ConstantVelocity','LSTM',...(state.config?.models??[])];
     if(state.error) this.error=state.error;
   }
   receiveEvents(events: MobilityLiveEvent[]): void {
@@ -134,6 +135,7 @@ export class MobilityLauncherComponent implements OnInit, OnDestroy {
     try {
     for(const row of events) {
       if(row.sequence!==undefined && row.sequence<=this.lastSequence) continue;
+      this.positionErrors.accept(row);
       if(row.type==='META') {
         this.meta=row;this.devices=Array.from({length:row.device_count||0},(_,i)=>i);
         this.mapNodes=(row.nodes??[]).filter(n=>n.name&&Number.isFinite(n.latitude)&&Number.isFinite(n.longitude)).map(n=>({name:n.name!,latitude:n.latitude!,longitude:n.longitude!,radius:n.radius??0,role:n.role??(n.name!.endsWith('_cloud')?'cloud':'fog'),serviceable:n.serviceable}));
@@ -185,6 +187,7 @@ export class MobilityLauncherComponent implements OnInit, OnDestroy {
     return undefined;
   }
   refreshChart(): void {
+    const errors=this.positionErrors.rows(this.selectedDevice);this.errorChartRows=errors.chart;this.errorComparisonRows=errors.comparison;
     this.nodeStatuses=this.loadStream.statusAt(this.replayTime);
     this.latest=this.lastAt(this.frameHistory.get(this.selectedDevice)||[]);
     this.load=this.lastAt(this.loadHistory);
@@ -192,39 +195,33 @@ export class MobilityLauncherComponent implements OnInit, OnDestroy {
     const shadow=this.latest?.comparison?.forecasts.find(p=>p.model===this.previewModel);
     const early=this.latest?.baselines?.predictions.find(p=>p.model===(this.previewModel==='selected'?'HoldPosition':this.previewModel));
     const other=shadow??early;
-    const alternative=other?{model:other.model,origin_ms:other.origin_ms,target_ms:other.target_ms,latitude:other.predicted_latitude_deg,longitude:other.predicted_longitude_deg}:undefined;
+    const alternative=this.previewModel==='LSTM'?this.latest?.lifecycle?.candidate_forecast:other?{model:other.model,origin_ms:other.origin_ms,target_ms:other.target_ms,latitude:other.predicted_latitude_deg,longitude:other.predicted_longitude_deg}:undefined;
     const selectedForecast=this.previewModel==='selected'?(this.latest?.lifecycle?.forecast??alternative):alternative;
     const forecast=this.latest?.sampled && selectedForecast && selectedForecast.origin_ms===this.latest.time_ms
       && selectedForecast.target_ms>this.replayTime ? selectedForecast : undefined;
     this.previewForecast=forecast;
     this.mapTracks=this.devices.map(id=>({id,observations:this.mapObservations.get(id)??[]}));
-    this.mapLoads=(this.load?.nodes??[]).map(n=>({node:n.node??n.name??'',waiting_assignment_bytes:n.waiting_bytes??0,running_tasks:n.running_tasks??0,completed_tasks:n.completed_tasks??0}));
+    this.mapLoads=(this.load?.nodes??[]).map(n=>({node:n.node??n.name??'',waiting_assignment_bytes:n.waiting_bytes??0,running_tasks:n.running_tasks??0,completed_tasks:n.completed_tasks??0,running_task_bytes:n.running_task_bytes,completed_task_bytes:n.completed_task_bytes}));
     this.mapForecast=forecast ? {model:forecast.model as PositionPrediction['model'],model_version:forecast.model==='LSTM'?this.latest?.lifecycle?.candidate??'':'',device_id:this.selectedDevice,origin_ms:forecast.origin_ms,target_ms:forecast.target_ms,origin_node:this.latest?.connection??'NONE',predicted_latitude_deg:forecast.latitude,predicted_longitude_deg:forecast.longitude} : undefined;
   }
 
   get progress(): number {return this.meta?Math.min(100,100*this.observed/((this.meta.device_count||1)*(this.meta.expected_observations||1))):0;}
+  get stageIndex():number {
+    if(this.state.stage==='COMPLETE')return 4;
+    if(['AUDITING','LOADING'].includes(this.state.stage))return 3;
+    if(this.state.stage==='RUNNING')return this.loadHistory.at(-1)?.phase==='DRAINING'||this.progress>=100?2:1;
+    return 0;
+  }
   get stageLabel(): string {
     if(this.state.stage==='RUNNING' && this.loadHistory.at(-1)?.phase==='DRAINING') return 'Finishing remaining tasks';
-    return ({IDLE:'Configure a mobility run',PREPARING:'Preparing simulation',RUNNING:'Running · live observations',AUDITING:'Checking models and results',
+    return ({IDLE:'New simulation',PREPARING:'Preparing simulation',RUNNING:'Running · live observations',AUDITING:'Checking models and results',
       LOADING:'Opening verified results',COMPLETE:'Complete',FAILED:'Run failed',CANCELLING:'Stopping run',CANCELLED:'Run cancelled'} as Record<string,string>)[this.state.stage]||this.state.stage;
   }
-  async run(): Promise<void> {
+  async run(config:MobilityRunConfig): Promise<void> {
     if(this.submitting||this.state.active) return;
-    this.error='';
+    this.error='';this.submitting=true;this.previewModel='selected';
     try {
-      if(!this.strategy) throw Error('Select a movement strategy first.');
-      const config={...this.config,strategy:this.strategy,models:this.additionalModels.filter(m=>this.modelEnabled[m]),
-        loadModels:this.loadModels.filter(m=>this.loadModelEnabled[m]),loadProfile:this.loadProfile,loadEpochs:40};
-      this.previewModel='selected';
-      if(this.strategy==='nomadic') {
-        config.waypoints=this.waypointsText.split(/[;\n]/).filter(s=>s.trim()).map(s=>{
-          const cells=s.trim().split(',');
-          if(cells.length!==2 || cells.some(s=>!s.trim()||!Number.isFinite(Number(s)))) throw Error('Use one east,north pair per line.');
-          return cells.map(Number);
-        });
-      }
-      this.submitting=true;
-      const state=await this.electron.startMobilityJob({config,pythonExecutable:this.pythonExecutable.trim()});
+      const state=await this.electron.startMobilityJob({config,pythonExecutable:pythonPreference().trim()});
       this.receiveState(state);if(state.active) this.started.emit();
     } catch(error) {this.error=String(error);}
     finally {this.submitting=false;}

@@ -85,6 +85,10 @@ class LiveJournal {
     const identity=p=>[p.node_id,p.model,p.version,p.origin_index,p.target_index];
     compare(of('SAMPLE').map(r=>[r.node_id,r.index,r.time_ms,r.value]),
       data.nodes.flatMap(n=>n.samples.map(s=>[n.node_id,s.index,s.time_ms,s.value])),'actual samples');
+    // Optional in older exports. Never infer absent counters as zero.
+    const bytes=r=>[r.running_task_bytes??null,r.completed_task_bytes??null];
+    compare(of('SAMPLE').map(r=>[r.node_id,r.index,...bytes(r)]),
+      data.nodes.flatMap(n=>n.samples.map(s=>[n.node_id,s.index,...bytes(s)])),'task input bytes');
     compare(of('VECTOR').flatMap(r=>r.values.map((value,i)=>[r.node_id,r.model,r.version,r.origin_index,r.origin_index+i+1,
       r.time_ms,r.time_ms+(i+1)*data.interval_ms,value,r.inference_vector_ms,r.persistence_bytes??null])),
       data.nodes.flatMap(n=>[...n.baseline,...n.predictions].map(p=>[...identity(p),p.origin_ms,p.target_ms,p.predicted_bytes,p.inference_vector_ms,p.persistence_bytes??null])),'issued vectors');
@@ -109,7 +113,7 @@ class MobilityJob {
   update(details) { this.state = {...this.state,...details}; this.onStatus(this.state); }
   start(request) {
     if (this.active) throw Error('A mobility run is already active');
-    if (!request || typeof request.config !== 'object' || !['nomadic','random-walk'].includes(request.config.strategy)) throw Error('Choose a mobility strategy');
+    if (!request || typeof request.config !== 'object' || !['nomadic','random-walk','random-city'].includes(request.config.strategy)) throw Error('Choose a mobility strategy');
     const config = request.config;
     if (JSON.stringify(config).length > 32768) throw Error('Mobility configuration is too large');
     let python = request.pythonExecutable?.trim() || process.env.MOBILITY_SHADOW_PYTHON || process.env.DISSECT_PYTHON;
@@ -127,10 +131,11 @@ class MobilityJob {
     try {
       const script = path.join(this.root,'predictor-ui','scripts','mobility','run_mobility_ui.py');
       this.child = this.spawnProcess(python,['-u',script,'--config',path.join(session,'config.json'),'--session',session,'--project-root',this.root],
-        {cwd:this.root,shell:false,windowsHide:true,env:{...process.env,PYTHONUNBUFFERED:'1'}});
+        {cwd:this.root,shell:false,windowsHide:true,env:{...process.env,PYTHONUNBUFFERED:'1',PYTHONIOENCODING:'utf-8'}});
       this.child.stdout?.pipe(log,{end:false}); this.child.stderr?.pipe(log,{end:false});
       this.child.once('error',error=>{ log.end(); this.finishError(id,'Could not start Python: '+error.message+'. Start the UI from your dissect-fog environment, or select its Python executable.'); });
-      this.child.once('close',(code)=>{ log.end(); this.finish(id,code).catch(e=>this.finishError(id,e.message)); });
+      // Flush the launch log before reading its tail for a failed process.
+      this.child.once('close',(code)=>{ log.end(()=>this.finish(id,code).catch(e=>this.finishError(id,e.message))); });
       this.timer = setInterval(()=>this.pump().catch(e=>this.abort(id,e.message)),300);
     } catch (e) { log.end(); this.finishError(id,e.message); }
     return this.state;
@@ -148,6 +153,7 @@ class MobilityJob {
         // Only process exit + successful final result validation can mark COMPLETE.
         const stage = ['COMPLETE','RESULT_READY'].includes(progress.stage) ? 'AUDITING' : progress.stage;
         const next = {stage,output:progress.output,error:progress.error,batch:progress.batch};
+        if(progress.effective_config && JSON.stringify(progress.effective_config)!==JSON.stringify(this.state.effectiveConfig)) next.effectiveConfig=progress.effective_config;
         if (Object.entries(next).some(([k,v])=>v!==this.state[k])) this.update(next);
       }
       const rows = await this.journal.read(path.join(session,'live.jsonl'));
@@ -165,6 +171,28 @@ class MobilityJob {
     if (id!==this.state.id) return;
     this.stopTimer(); this.update({stage:'FAILED',active:false,error,finishedAt:Date.now()});
   }
+  async failureMessage(code) {
+    const details=[];
+    for (const name of ['launcher.log','runner.log']) {
+      let handle;
+      try {
+        handle=await fs.promises.open(path.join(this.state.session,name),'r');
+        const size=(await handle.stat()).size, start=Math.max(0,size-8192);
+        const buffer=Buffer.alloc(Math.min(size,8192));
+        const {bytesRead}=await handle.read(buffer,0,buffer.length,start);
+        const lines=buffer.subarray(0,bytesRead).toString('utf8').split(/\r?\n/);
+        if(start) lines.shift();
+        const nonempty=lines.map(s=>s.trim()).filter(Boolean);
+        const errors=nonempty.filter(s=>/Error|Exception|FAILED|Fatal|WinError/i.test(s));
+        const tail=(errors.length?errors:nonempty).slice(-3).join(' ').slice(-1600);
+        if(tail) details.push(name+': '+tail);
+      } catch (_) {
+        // Diagnostics may be missing or locked too; retain the useful log paths.
+      } finally { if(handle) await handle.close().catch(()=>{}); }
+    }
+    return 'Mobility run failed (exit '+String(code)+'). '+details.join(' | ')+
+      ' See '+path.join(this.state.session,'launcher.log')+' and runner.log';
+  }
   async finish(id,code) {
     if (id!==this.state.id || !this.active) return;
     this.stopTimer();
@@ -179,7 +207,7 @@ class MobilityJob {
     this.child=null;
     if (this.failure) { this.finishError(id,this.failure); return; }
     if (this.cancelRequested || code===130) { this.update({stage:'CANCELLED',active:false,finishedAt:Date.now()}); return; }
-    if (code!==0 || !this.state.output) throw Error(this.state.error || 'Mobility run failed. See '+path.join(this.state.session,'runner.log'));
+    if (code!==0 || !this.state.output) throw Error(this.state.error || await this.failureMessage(code));
     this.update({stage:'LOADING',active:true});
     await this.onComplete(this.state.output, ()=>id===this.state.id && !this.cancelRequested,
       data=>this.journal.verifyNodeLoad(data));

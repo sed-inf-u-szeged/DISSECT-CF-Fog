@@ -1,10 +1,11 @@
+import {liveTaskBytes,TaskByteCounts} from './task-bytes';
 import {LoadForecast, LoadMethod, LoadModel, LoadNode, NodeLoadRun} from './NodeLoadRun';
 
 export interface NodeLoadLiveRecord {
   kind:'META'|'SAMPLE'|'VECTOR'|'EVALUATION'|'SELECTION'|'EVENT';
   run_id:string; time_ms:number; sequence?:number; data:Record<string,unknown>;
 }
-interface NodeStatus {time_ms:number; waiting_bytes:number; running_tasks:number; completed_tasks:number;}
+interface NodeStatus extends TaskByteCounts {time_ms:number; waiting_bytes:number; running_tasks:number; completed_tasks:number;}
 function check(ok:unknown, message:string):asserts ok {if(!ok) throw Error('Live node load: '+message);}
 function number(row:Record<string,unknown>, key:string):number {
   const value=row[key];check(typeof value==='number' && Number.isFinite(value) && value>=0,'invalid '+key);return value;
@@ -40,19 +41,19 @@ export class LiveNodeLoad {
       check(Array.isArray(ids) && ids.length>0 && ids.length<=10 && new Set(ids).size===ids.length
         && ids.every(id=>typeof id==='string' && /^[A-Za-z0-9_-]{1,100}$/.test(id)),'invalid nodes');
       check(Array.isArray(models) && new Set(models).size===models.length && models.every(m=>['LSTM','TCN','GRU','PatchTST'].includes(m)),'invalid models');
-      check(profile==='candidate'||profile==='observe','invalid profile');
+      check(profile==='candidate'||profile==='observe'||profile==='debug','invalid profile');
       const baselines=row['baselines'];
-      check(baselines===undefined || JSON.stringify(baselines)==='["ARIMA","LR"]','invalid baselines');
+      check(baselines===undefined || ['["ARIMA","LR"]','["ARIMA","LR","SeasonalNaive32"]'].includes(JSON.stringify(baselines)),'invalid baselines');
       const policy=row['policy'] as Record<string,unknown>;
       check(policy && policy['matched_targets']===64 && policy['absolute_tolerance_bytes']===.1
-        && policy['relative_tolerance']===(profile==='candidate'?.2:.1)
+        && policy['relative_tolerance']===(profile==='observe'?.1:.2)
         && policy['minimum_within_tolerance_percent']===(profile==='candidate'?80:0),'invalid policy');
       for(const id of ids) this.nodes.set(id,{node_id:id,samples:[],baseline:[],baselineEvaluations:[],
         predictions:[],evaluations:[],selections:[],events:[],versions:[]});
       this.data={run_id:event.run_id,interval_ms:60000,nodes:[...this.nodes.values()],models:models as LoadModel[],hasBaseline:true,
-        ...(baselines?{baselines:baselines as ('ARIMA'|'LR')[]}:{}),
+        ...(baselines?{baselines:baselines as ('ARIMA'|'LR'|'SeasonalNaive32')[]}:{}),
         ...((models.length||baselines)?{profile,policy:{matched_targets:64,absolute_tolerance_bytes:.1,
-          relative_tolerance:profile==='candidate'?.2:.1,minimum_within_tolerance_percent:profile==='candidate'?80:0}}:{})};
+          relative_tolerance:profile==='observe'?.1:.2,minimum_within_tolerance_percent:profile==='candidate'?80:0}}:{})};
     } else {
       check(this.data && this.data.run_id===event.run_id,'mixed or missing run');
       const id=string(row,'node_id'),node=this.nodes.get(id),interval=this.data.interval_ms;
@@ -60,14 +61,15 @@ export class LiveNodeLoad {
       if(event.kind==='SAMPLE') {
         const index=integer(row,'index'),value=number(row,'value');
         check(index===node.samples.length && time===index*interval,'discontinuous sample grid');
-        const status={time_ms:time,waiting_bytes:value,running_tasks:integer(row,'running_tasks'),completed_tasks:integer(row,'completed_tasks')};
-        node.samples.push({index,time_ms:time,value});
+        const status={time_ms:time,waiting_bytes:value,running_tasks:integer(row,'running_tasks'),completed_tasks:integer(row,'completed_tasks'),...liveTaskBytes(row)};
+        const {waiting_bytes,...sampleStatus}=status;
+        node.samples.push({index,value,...sampleStatus});
         if(!this.statuses.has(id)) this.statuses.set(id,[]);
         this.statuses.get(id)!.push(status);
       } else {
         const model=string(row,'model') as LoadMethod,version=string(row,'version');
-        check(model==='Persistence' && !this.data.baselines || this.data.baselines?.includes(model as 'ARIMA'|'LR') || this.data.models.includes(model as LoadModel),'unconfigured model');
-        const online=model==='ARIMA'||model==='LR';
+        check(model==='Persistence' && !this.data.baselines || this.data.baselines?.includes(model as 'ARIMA'|'LR'|'SeasonalNaive32') || this.data.models.includes(model as LoadModel),'unconfigured model');
+        const online=model==='ARIMA'||model==='LR'||model==='SeasonalNaive32';
         check(online?version==='online-v1':model==='Persistence'?version==='fixed-v1':/^v\d{4,}$/.test(version),'invalid version');
         if(event.kind==='EVENT') {
           check(!online && model!=='Persistence' && node.samples.some(s=>s.time_ms===time),'lifecycle before observation');
@@ -100,6 +102,7 @@ export class LiveNodeLoad {
               && values.every(v=>typeof v==='number' && Number.isFinite(v) && v>=0),'incomplete or invalid vector');
             check(this.data.baselines || (baseline?values[0]===sample.value:paired===sample.value),'baseline differs from origin');
             check(online || baseline || node.events.some(e=>e.model===model && e.version===version && e.event==='TRAINED' && e.time_ms<=time),'vector before training');
+            if(model==='SeasonalNaive32') check(origin>=191 && values.every((v,i)=>v===node.samples[origin-31+i%32]?.value),'seasonal vector differs from past cycle');
             const vector:LoadForecast[]=values.map((value,i)=>({node_id:id,model,version,origin_index:origin,origin_ms:time,
               target_index:origin+i+1,target_ms:time+(i+1)*interval,lead_steps:i+1,predicted_bytes:value,
               inference_vector_ms:ms,...(baseline?{}:{persistence_bytes:paired})}));
@@ -115,6 +118,7 @@ export class LiveNodeLoad {
               this.matched.add(k);
               (model==='Persistence'||online?node.baselineEvaluations:node.evaluations).push({...p,actual_bytes:value,absolute_error_bytes:Math.abs(p.predicted_bytes-value)});
             } else {
+              check(model!=='SeasonalNaive32','seasonal comparison cannot be selected');
               check(event.kind==='SELECTION' && target*interval===time+interval && node.samples[time/interval]
                 && (!node.selections.length || node.selections.at(-1)!.selection_ms<time),'invalid selection');
               node.selections.push({...p,selection_ms:time});

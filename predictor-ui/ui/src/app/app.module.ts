@@ -1,3 +1,6 @@
+import {NodeControlComponent} from './components/node-control/node-control.component';
+import {PositionErrorsComponent} from './components/position-errors/position-errors.component';
+import {ApplicationSettingsComponent} from './components/application-settings/application-settings.component';
 import {MobilityReadinessComponent} from './components/mobility-readiness/mobility-readiness.component';
 import { MobilityMapComponent } from './components/mobility-map/mobility-map.component';
 import { MobilityViewComponent } from './components/mobility-view/mobility-view.component';
@@ -50,9 +53,12 @@ import { RunSummaryComponent } from './components/run-summary/run-summary.compon
   ],
   imports: [
     BrowserModule,
+    ApplicationSettingsComponent,
     MobilityLauncherComponent,
     MobilityReadinessComponent,
+    PositionErrorsComponent,
     NodeLoadViewComponent,
+    NodeControlComponent,
     MobilityMapComponent,
     AppRoutingModule,
     FormsModule,

@@ -17,11 +17,13 @@ def rows(path):
 def audit(output, replay=False):
     output = Path(output)
     meta = read_json(output / 'node_load_baseline_summary.json')
-    require(meta['schema_version']==2 and meta['run_id']==output.name and meta['models']==['ARIMA','LR']
+    require(meta['schema_version']==2 and meta['run_id']==output.name and meta['models'] in (['ARIMA','LR'], ['ARIMA','LR','SeasonalNaive32'])
             and meta['arima_order']==[3,0,0] and meta['input_points']==192 and meta['output_points']==64
             and meta['default_service']=='LR' and meta['backup_service']=='ARIMA'
             and meta['first_origin_index']==191 and meta['refit_stride']==64
             and meta['nonnegative_output']=='CLIP_AT_ZERO' and meta['nonconverged_arima']=='SKIP_BLOCK', 'Baseline contract')
+    if 'SeasonalNaive32' in meta['models']:
+        require(meta.get('seasonal_naive_period_samples') == 32, 'Seasonal period metadata')
     require(not (output/'node_load_predictions.csv').exists(), 'New runs must not emit Persistence')
     samples=defaultdict(dict)
     for r in rows(output/'node_load_samples.csv'):
@@ -37,6 +39,9 @@ def audit(output, replay=False):
         require(origin>=191 and origin in samples[k[0]] and target-origin==int(r['lead_steps'])
                 and 1<=target-origin<=64 and int(r['origin_ms'])==origin*60000 and int(r['target_ms'])==target*60000
                 and math.isfinite(value) and value>=0 and (*k,target) not in forecasts,'Baseline causal forecast')
+        if r['model']=='SeasonalNaive32':
+            expected=samples[k[0]][origin-31+(target-origin-1)%32]
+            require(value==expected, 'Seasonal forecast differs from the past cycle')
         vectors[k].append(r);forecasts[(*k,target)]=r
     for v in vectors.values():
         v.sort(key=lambda r:int(r['lead_steps']))
@@ -55,6 +60,11 @@ def audit(output, replay=False):
         require(k not in attempts and origin>=191 and origin in samples[k[0]] and r['first_input_index']==origin-191
                 and r['last_input_index']==origin and r['usable']==(k in vectors),'Invalid baseline fit')
         attempts.add(k)
+        if r['model']=='SeasonalNaive32':
+            require(r['usable'] and r['status'].get('period_samples')==32
+                    and r['status'].get('period_source')=='FIXED_SCENARIO_BASELINE'
+                    and r['status'].get('first_used_index')==origin-31
+                    and r['status'].get('last_used_index')==origin, 'Seasonal provenance')
         if r['usable']:
             require(r['status'].get('converged') is not False and len(r['raw_values'])==64,'Unusable fit published')
             np.testing.assert_allclose([float(p['predicted_bytes']) for p in vectors[k]], np.maximum(0,r['raw_values']),rtol=1e-10,atol=1e-8)

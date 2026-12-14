@@ -1,10 +1,8 @@
 import { AfterViewInit, Component, Input, OnChanges, OnDestroy, ViewChild } from '@angular/core';
-import Chart from 'chart.js/auto';
-import annotationPlugin from 'chartjs-plugin-annotation';
+import Chart from '../../shared/replay-charts';
 import { Prediction } from '../../shared/Prediction';
 import { ChartBounds, displayBounds, forecastOrigin, FrameMetrics, frameMetrics, relativePoints } from '../../shared/prediction-display';
 
-Chart.register(annotationPlugin);
 
 @Component({
   selector: 'app-prediction-chart',

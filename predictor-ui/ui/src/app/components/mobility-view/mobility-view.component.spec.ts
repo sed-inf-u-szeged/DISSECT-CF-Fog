@@ -18,9 +18,13 @@ describe('Mobility replay timing', () => {
       transfers: [{transfer_id:1,event_sequence:1,time_ms:200,event:'START',source_node:'a',destination_node:'b',bytes:10},
         {transfer_id:1,event_sequence:2,time_ms:200,event:'COMPLETE',source_node:'a',destination_node:'b',bytes:10}], summary: []
     } as unknown as MobilityRun;
-    c.ngOnChanges();
+    c.ngOnChanges(); c.choose(0);
   });
   afterEach(() => c.ngOnDestroy());
+  it('opens a completed recording at its final frame',()=>{
+    c.ngOnChanges();
+    expect(c.index).toBe(2);expect(c.final).toBeTrue();expect(c.shownForecast).toBeUndefined();
+  });
   it('shows issued forecasts before their evaluation matures', () => {
     expect(c.forecast).toBeDefined(); expect(c.matured).toBeUndefined(); expect(c.showTruth).toBeFalse();
     expect(c.exitWarning).toBeTrue(); c.model='hold'; expect(c.exitWarning).toBeFalse();
@@ -38,7 +42,7 @@ describe('Mobility replay timing', () => {
     const first = c.run;
     const second = {...first, observations: first.observations.map(o => ({...o, device_id:1, longitude:o.longitude + .01}))};
     c.run = {...first, devices:[{id:0,data:first},{id:1,data:second}]};
-    c.ngOnChanges(); c.choose(1);
+    c.ngOnChanges(); c.choose(0); c.choose(1);
     const frame = c.frame, original = c.pathObservations;
     c.errorVersion='v0001'; c.showTruth=true; c.play();
     c.selectDevice(1);
@@ -53,25 +57,69 @@ describe('Mobility replay timing', () => {
       observations:first.observations.map(o=>({...o,device_id:1,time_ms:o.time_ms+50})),
       predictions:first.predictions.map(p=>({...p,origin_ms:p.origin_ms+50,target_ms:p.target_ms+50}))};
     c.run={...first,devices:[{id:0,data:first},{id:1,data:second}]};
-    c.ngOnChanges(); c.selectDevice(1);
+    c.ngOnChanges(); c.choose(0); c.selectDevice(1);
     expect(c.frame.time_ms).toBe(100); expect(c.hasObservation).toBeFalse(); expect(c.shownForecast).toBeUndefined();
     c.choose(1);
     expect(c.hasObservation).toBeTrue(); expect(c.observation.time_ms).toBe(150);
     expect(c.shownForecast?.origin_ms).toBe(150); expect(c.shownForecast?.target_ms).toBe(250);
     c.choose(2); expect(c.shownForecast).toBeUndefined();
   });
-  it('keeps global node predictions across device switches and seeks the first frame after a load timestamp', () => {
+  it('keeps the exact shared time and only past snapshots across device switches', () => {
     const first=c.run, nodeLoad={run_id:'shared'} as MobilityRun['nodeLoad'];
     const second={...first, observations:first.observations.map(o=>({...o,device_id:1}))};
-    c.run={...first,nodeLoad,devices:[{id:0,data:first},{id:1,data:second}]};c.ngOnChanges();
-    c.seekLoadTime(150);expect(c.frame.time_ms).toBe(200);expect(c.nodeLoad).toBe(nodeLoad);
-    c.selectDevice(1);expect(c.nodeLoad).toBe(nodeLoad);expect(c.frame.time_ms).toBe(200);
+    c.run={...first,nodeLoad,devices:[{id:0,data:first},{id:1,data:second}]};c.ngOnChanges(); c.choose(0);
+    c.seekLoadTime(150);expect(c.replayTimeMs).toBe(150);expect(c.frame.time_ms).toBe(100);expect(c.nodeLoad).toBe(nodeLoad);
+    c.selectDevice(1);expect(c.nodeLoad).toBe(nodeLoad);expect(c.replayTimeMs).toBe(150);expect(c.frame.time_ms).toBe(100);
+  });
+  it('can inspect a control event inside the unsampled drain interval without showing final settlement',()=>{
+    const before=JSON.stringify(c.run);
+    c.seekLoadTime(250);c.showNodeControl();
+    expect(c.replayTimeMs).toBe(250);expect(c.frame.time_ms).toBe(200);expect(c.final).toBeFalse();
+    expect(c.previousSampleIndex).toBe(1);expect(c.observation.time_ms).toBe(200);
+    c.showPredictions();expect(c.replayTimeMs).toBe(250);
+    expect(JSON.stringify(c.run)).toBe(before);
+    c.seekLoadTime(300);expect(c.final).toBeTrue();
+  });
+  it('does not expose future observations, transfers or evaluations before the first sample',()=>{
+    c.seekLoadTime(50);
+    expect(c.replayTimeMs).toBe(50);expect(c.index).toBe(-1);expect(c.nodeSnapshotTime).toBeUndefined();
+    expect(c.hasObservation).toBeFalse();expect(c.frame.nodes).toEqual([]);expect(c.currentLoad('a')).toBeUndefined();
+    expect(c.shownForecast).toBeUndefined();expect(c.matured).toBeUndefined();expect(c.transferEvents).toEqual([]);
+    c.seekLoadTime(150);expect(c.matured).toBeUndefined();expect(c.observation.time_ms).toBe(100);
+  });
+  it('uses timestamps from the slider and safely bounds the shared clock',()=>{
+    c.seek({target:{value:'150'}} as unknown as Event);
+    expect(c.replayTimeMs).toBe(150);expect(c.frame.time_ms).toBe(100);
+    for(const bad of [NaN,Infinity,-1,150.5])c.seekLoadTime(bad);
+    expect(c.replayTimeMs).toBe(150);
+    c.seekLoadTime(999);expect(c.replayTimeMs).toBe(300);
+    c.choose(0);expect(c.replayTimeMs).toBe(100);
+  });
+  it('preserves exact time when switching to a device with different observation frames',()=>{
+    const first=c.run,second={...first,frames:[{...first.frames[0],time_ms:175},first.frames[2]],observations:[]};
+    c.run={...first,devices:[{id:0,data:first},{id:1,data:second}]};c.ngOnChanges();c.seekLoadTime(150);
+    c.selectDevice(1);expect(c.replayTimeMs).toBe(150);expect(c.frame.nodes).toEqual([]);
+    c.selectDevice(0);expect(c.replayTimeMs).toBe(150);expect(c.frame.time_ms).toBe(100);
+  });
+  it('uses elapsed simulated time, re-anchors when speed changes and stops at settlement',()=>{
+    let now=1000;
+    spyOn(performance,'now').and.callFake(()=>now);
+    jasmine.clock().install();
+    try {c.setReplaySpeed(.5);c.seekLoadTime(140);c.play();now+=80;
+      c.setReplaySpeed(1);expect(c.replayTimeMs).toBe(180);expect(c.frame.time_ms).toBe(100);
+      now+=45;jasmine.clock().tick(125);
+      expect(c.replayTimeMs).toBe(225);expect(c.frame.time_ms).toBe(200);expect(c.final).toBeFalse();
+      now+=100;jasmine.clock().tick(125);expect(c.replayTimeMs).toBe(300);expect(c.timer).toBeUndefined();
+      c.play();expect(c.replayTimeMs).toBe(0);
+      c.seekLoadTime(160);c.setReplaySpeed(300);now+=30;jasmine.clock().tick(250);
+      expect(c.timer).toBeUndefined();expect(c.replayTimeMs).toBe(160);
+    } finally {c.pause();jasmine.clock().uninstall();}
   });
   it('limits displayed movement to known recent observations and retains them during final draining',()=>{
     const original=c.run.observations[0],frame=c.run.frames[0];
     c.run={...c.run,observations:Array.from({length:31},(_,i)=>({...original,time_ms:i*60000,longitude:i/1000})),
       frames:[{...frame,time_ms:20*60000},{...frame,time_ms:50*60000,sample_kind:'FINAL'}]};
-    c.ngOnChanges();
+    c.ngOnChanges(); c.choose(0);
     expect(c.pathObservations.map(o=>o.time_ms/60000)).toEqual(Array.from({length:11},(_,i)=>i+10));
     c.pathWindowMinutes=0;expect(c.pathObservations.length).toBe(21);
     c.pathWindowMinutes=10;c.choose(1);
@@ -109,8 +157,29 @@ describe('Mobility replay chart caching', () => {
     };
   }
   let c: MobilityViewComponent;
-  beforeEach(() => { c = new MobilityViewComponent(); c.run = makeRun(); c.ngOnChanges(); });
+  beforeEach(() => { c = new MobilityViewComponent(); c.run = makeRun(); c.ngOnChanges(); c.choose(0); });
   afterEach(() => c.ngOnDestroy());
+
+  it('opens a separate resource page while retaining the prediction selection and view preferences',()=>{
+    c.choose(1);c.selectNode('b');c.setModelScope('TCN');c.pathWindowMinutes=30;
+    c.showActual=false;c.hiddenMethods.add('LSTM');
+    const before=JSON.stringify(c.run);
+    expect(c.activePage).toBe('predictions');expect(c.resourceVisited).toBeFalse();
+    c.showNodeControl();expect(c.activePage).toBe('resources');expect(c.resourceVisited).toBeTrue();
+    expect(c.frame.time_ms).toBe(200);expect(c.selectedNodeId).toBe('b');
+    c.selectNode('a');c.seekLoadTime(100);c.showPredictions();
+    expect(c.activePage).toBe('predictions');expect(c.frame.time_ms).toBe(100);
+    expect(c.selectedNodeId).toBe('a');expect(c.loadNodeFilter).toBe('a');
+    expect(c.modelScope).toBe('TCN');expect(c.model).toBe('TCN');
+    expect(c.pathWindowMinutes).toBe(30);expect(c.showActual).toBeFalse();expect(c.hiddenMethods.has('LSTM')).toBeTrue();
+    expect(JSON.stringify(c.run)).toBe(before);
+  });
+  it('pauses replay on page navigation and opens a different run on predictions',()=>{
+    c.play();expect(c.timer).toBeDefined();c.showNodeControl();expect(c.timer).toBeUndefined();
+    c.play();c.showPredictions();expect(c.timer).toBeUndefined();
+    c.showNodeControl();c.run=makeRun();c.ngOnChanges();
+    expect(c.activePage).toBe('predictions');expect(c.resourceVisited).toBeFalse();
+  });
 
   it('preserves exact step geometry, future-free paths and the final settlement gap when seeking backwards', () => {
     expect(c.maximum('waiting_assignment_bytes')).toBe(300);
@@ -130,7 +199,7 @@ describe('Mobility replay chart caching', () => {
     second.learning!.evaluations[0].position_error_m = 99;
     second.frames = first.frames;
     second.observations = second.observations.map(o => ({...o,device_id:1}));
-    c.run = {...first,devices:[{id:0,data:first},{id:1,data:second}]}; c.ngOnChanges();
+    c.run = {...first,devices:[{id:0,data:first},{id:1,data:second}]}; c.ngOnChanges(); c.choose(0);
     expect(c.errorMaximum).toBe(10);
     expect(c.comparisonMetrics[2].count).toBe(1);
     const loadPath = c.chartPath('a','running_tasks'), oldError = c.errorPath('LSTM');
@@ -151,7 +220,7 @@ describe('Mobility replay chart caching', () => {
     const oldPath = c.chartPath('a','waiting_assignment_bytes');
     const another = makeRun(); another.frames[1].nodes[0].waiting_assignment_bytes=900;
     another.learning!.evaluations[0].position_error_m=500;
-    c.run = another; c.ngOnChanges();
+    c.run = another; c.ngOnChanges(); c.choose(0);
     expect(c.maximum('waiting_assignment_bytes')).toBe(300); // Future peaks do not affect past scales.
     expect(c.chartPath('a','waiting_assignment_bytes')).toBe(oldPath);
     c.choose(1);
@@ -166,7 +235,7 @@ describe('Mobility replay chart caching', () => {
       {model:'TCN',model_version:'v0001',device_id:0,origin_ms:100,target_ms:200,origin_node:'a',predicted_latitude_deg:.001,predicted_longitude_deg:.002},
       {model:'XGBoost',model_version:'v0001',device_id:0,origin_ms:100,target_ms:200,origin_node:'a',predicted_latitude_deg:.003,predicted_longitude_deg:.004}],
       evaluations:[{model:'TCN',model_version:'v0001',origin_ms:100,target_ms:200,actual_latitude_deg:.001,actual_longitude_deg:.002,position_error_m:0,predict_wall_ms:2}]};
-    c.run = run; c.ngOnChanges(); c.model='TCN';
+    c.run = run; c.ngOnChanges(); c.choose(0); c.model='TCN';
     expect(c.methods.length).toBe(5); expect(c.shownForecast?.predicted_latitude_deg).toBe(.001);
     expect(c.comparisonMetrics.find(m=>m.model==='TCN')?.count).toBe(0);
     expect(c.latestPositionEvaluation).toBeUndefined();
@@ -185,7 +254,7 @@ describe('Mobility replay chart caching', () => {
     run.frames=Array.from({length:128},(_,i)=>({time_ms:100+i,sample_kind:'OBSERVATION',
       nodes:run.frames[0].nodes.map(n=>({...n,get waiting_assignment_bytes(){ reads++; return 100+i; }}))}));
     const second={...run,observations:run.observations.map(o=>({...o,device_id:1}))};
-    c.run={...run,devices:[{id:0,data:run},{id:1,data:second}]}; c.ngOnChanges(); c.choose(127);
+    c.run={...run,devices:[{id:0,data:run},{id:1,data:second}]}; c.ngOnChanges(); c.choose(0); c.choose(127);
     for(const node of c.run.nodes) c.chartPath(node.name,'waiting_assignment_bytes');
     expect(reads).toBeLessThanOrEqual(4*run.frames.length);
     const afterRender=reads;
@@ -195,19 +264,26 @@ describe('Mobility replay chart caching', () => {
   });
   it('links map node selection to aggregate load without moving time or changing devices',()=>{
     const first=makeRun(),second={...first,observations:first.observations.map(o=>({...o,device_id:1}))};
-    c.run={...first,devices:[{id:0,data:first},{id:1,data:second}]};c.ngOnChanges();c.choose(1);
+    c.run={...first,devices:[{id:0,data:first},{id:1,data:second}]};c.ngOnChanges(); c.choose(0);c.choose(1);
     c.selectNode('b');expect(c.selectedNodeId).toBe('b');expect(c.loadNodeFilter).toBe('b');
     expect(c.frame.time_ms).toBe(200);expect(c.deviceId).toBe(0);
-    c.selectDevice(1);expect(c.selectedNodeId).toBe('a');expect(c.frame.time_ms).toBe(200);
+    c.selectDevice(1);expect(c.selectedNodeId).toBe('b');expect(c.frame.time_ms).toBe(200);
     c.model='lstm';c.selectDevice(1);expect(c.model).toBe('lstm');
     expect(c.mapTracks.length).toBe(2);expect(c.mapNodes).toBe(first.nodes);
-    c.selectNode('unknown');expect(c.selectedNodeId).toBe('a');
+    c.selectNode('unknown');expect(c.selectedNodeId).toBe('b');
     c.selectNode('b');c.choose(0);expect(c.selectedNodeId).toBe('b');
   });
 
+  it('updates snapshot chart coordinates when exact replay changes within the same sample gap',()=>{
+    c.loadWindowMinutes=30;c.seekLoadTime(300);const first=c.chartPath('a','waiting_assignment_bytes');
+    c.seekLoadTime(500);const second=c.chartPath('a','waiting_assignment_bytes');
+    expect(c.frame.time_ms).toBe(200);expect(second).not.toBe(first);
+    expect(c.currentLoad('a')!.waiting_assignment_bytes).toBe(300);
+    expect(c.chartPath('a','waiting_assignment_bytes')).toBe(second);
+  });
   it('retains node identity/colors when a device or frame lists nodes in another order', () => {
     const first=makeRun(), second={...first,nodes:[...first.nodes].reverse()};
-    c.run={...first,devices:[{id:0,data:first},{id:1,data:second}]};c.ngOnChanges();
+    c.run={...first,devices:[{id:0,data:first},{id:1,data:second}]};c.ngOnChanges(); c.choose(0);
     const colors=c.orderedNodes.map(n=>c.nodeColor(n.name));
     c.selectDevice(1);expect(c.orderedNodes.map(n=>c.nodeColor(n.name))).toEqual(colors);
     c.loadNodeFilter='b';expect(c.visibleLoadNodes.map(n=>n.name)).toEqual(['b']);
@@ -219,7 +295,7 @@ describe('Mobility replay chart caching', () => {
     run.frames=Array.from({length:6},(_,i)=>({time_ms:i*60000,sample_kind:'OBSERVATION' as const,
       nodes:run.frames[0].nodes.map(n=>({...n,waiting_assignment_bytes:i*100}))}));
     run.frames.push({time_ms:20*60000,sample_kind:'FINAL',nodes:run.frames[0].nodes});
-    c.run=run;c.ngOnChanges();c.choose(4);c.loadWindowMinutes=2;
+    c.run=run;c.ngOnChanges(); c.choose(0);c.choose(4);c.loadWindowMinutes=2;
     expect(c.loadTime(0)).toBe(120000);expect(c.loadTime(3)).toBe(240000);
     expect(c.maximum('waiting_assignment_bytes')).toBe(600);
     expect(c.chartPath('a','waiting_assignment_bytes').startsWith('M50,')).toBeTrue();
@@ -232,7 +308,7 @@ describe('Mobility replay chart caching', () => {
 
   it('hides an error curve without changing evaluation counts or serving predictions', () => {
     const run=makeRun();run.learning!.evaluations.push({...run.learning!.evaluations[0],model:'ConstantVelocity',position_error_m:1000});
-    c.run=run;c.ngOnChanges();const metrics=JSON.stringify(c.comparisonMetrics), serving=c.shownForecast;
+    c.run=run;c.ngOnChanges(); c.choose(0);const metrics=JSON.stringify(c.comparisonMetrics), serving=c.shownForecast;
     expect(c.errorMaximum).toBe(1000);c.toggleErrorMethod('ConstantVelocity');
     expect(c.errorMaximum).toBe(10);expect(c.visibleMethods).not.toContain('ConstantVelocity');
     expect(JSON.stringify(c.comparisonMetrics)).toBe(metrics);expect(c.shownForecast).toBe(serving);
@@ -246,7 +322,7 @@ describe('Mobility replay chart caching', () => {
       {...template,model:'LSTM' as const,origin_ms:(t-1)*minute,target_ms:t*minute,position_error_m:t===10?5000:100},
       {...template,model:'HoldPosition' as const,origin_ms:(t-1)*minute,target_ms:t*minute,position_error_m:200}]);
     run.learning!.selectedEvaluations=[...run.learning!.evaluations];
-    c.run=run;c.ngOnChanges();c.choose(1);
+    c.run=run;c.ngOnChanges(); c.choose(0);c.choose(1);
     const metrics=JSON.stringify(c.comparisonMetrics),selected=JSON.stringify(c.selectedMetrics);
     expect(c.errorRows.length).toBe(8);expect(c.errorMaximum).toBe(5000);
     c.errorWindowMinutes=60;
@@ -267,7 +343,7 @@ describe('Mobility replay chart caching', () => {
     run.learning!.evaluations=[
       {...template,model_version:'v0001',origin_ms:59*minute,target_ms:60*minute},
       {...template,model_version:'v0002',origin_ms:99*minute,target_ms:100*minute}];
-    c.run=run;c.ngOnChanges();c.choose(2);c.errorWindowMinutes=60;c.errorVersion='v0001';
+    c.run=run;c.ngOnChanges(); c.choose(0);c.choose(2);c.errorWindowMinutes=60;c.errorVersion='v0001';
     expect(c.hasErrorHistory).toBeTrue();expect(c.errorRows).toEqual([]);expect(c.errorEndpoints).toEqual([]);
     expect(c.errorPath('LSTM')).toBe('');expect(c.comparisonMetrics[2].count).toBe(1);
     c.choose(1);expect(c.errorTime(0)).toBe(0);expect(c.errorRows.length).toBe(1);
@@ -288,8 +364,8 @@ describe('Early Mobility baseline errors',()=>{
       baselines:{source:'early-position',predictions,evaluations:predictions.map(p=>({model:p.model,model_version:p.model_version,origin_ms:p.origin_ms,target_ms:p.target_ms,actual_latitude_deg:0,actual_longitude_deg:0,position_error_m:p.model==='HoldPosition'?100:0}))},
       learning:{run_id:'early',device_id:0,samples:[0,1,2,3].map(i=>({time_ms:i*60000,latitude_deg:0,longitude_deg:i/1000})),predictions:[],selectedPredictions:[],selectedEvaluations:[],events:[],versions:[],evaluations:[],summary:{promotions:0,fallbacks:0,active_lstm:false,selected_matched:0,lstm_selected_origins:0}}};
   }
-  it('starts at the first observation and waits for the real 60-second target',()=>{
-    const c=new MobilityViewComponent();c.run=fixture();c.ngOnChanges();
+  it('rewinds to the first observation and waits for the real 60-second target',()=>{
+    const c=new MobilityViewComponent();c.run=fixture();c.ngOnChanges(); c.choose(0);
     expect(c.frame.time_ms).toBe(0);expect(c.shownForecast?.model).toBe('HoldPosition');
     expect(c.errorRows.length).toBe(0);expect(c.latestPositionEvaluation).toBeUndefined();
     c.model='velocity';expect(c.shownForecast).toBeUndefined();
@@ -303,7 +379,7 @@ describe('Early Mobility baseline errors',()=>{
     const c=new MobilityViewComponent();const run=fixture();
     const base=run.baselines!.evaluations.filter(e=>e.target_ms===180000).map(e=>({...e,model_version:'v0001'}));
     run.learning!.evaluations=[...base,{...base[0],model:'LSTM',position_error_m:20}];
-    c.run=run;c.ngOnChanges();c.choose(2);
+    c.run=run;c.ngOnChanges(); c.choose(0);c.choose(2);
     expect(c.comparisonMetrics.every(m=>m.count===0)).toBeTrue();expect(c.errorRows.length).toBe(3);
     c.choose(3);expect(c.comparisonMetrics.map(m=>m.count)).toEqual([1,1,1]);expect(c.errorRows.length).toBe(6);
     c.errorVersion='v0001';expect(c.errorRows.length).toBe(3);expect(c.errorRows.every(e=>e.target_ms===180000)).toBeTrue();

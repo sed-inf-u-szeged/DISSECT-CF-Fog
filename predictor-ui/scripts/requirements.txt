@@ -1,7 +1,9 @@
-numpy==2.4.6
+# Reference environment: Windows, Python 3.12.14 (dissect-fog).
+# Keep shared prediction dependencies in this file.
+numpy==2.5.3
 pandas==2.3.3
 scikit-learn==1.9.1
-scipy==1.17.1
+scipy==1.18.1
 skforecast==0.25.0
-statsmodels==0.15.0
+statsmodels==0.14.6
 tensorflow==2.21.0

@@ -13,7 +13,7 @@ export function recentMovement<T extends {time_ms?:number}>(rows:T[], time:numbe
 export function lifecycleAt(run: MobilityLearningRun, time: number) {
   let version = '', state = 'WARMUP', decision = 'WAITING_FOR_EVALUATION';
   let owner: MobilityMethod = 'HoldPosition';
-  let promotions = 0, fallbacks = 0;
+  let promotions = 0, fallbacks = 0, servingVersion = '';
   for (const event of run.events) {
     if (event.sim_time_ms > time) break;
     if (event.event === 'TRAINING_STARTED') {
@@ -26,11 +26,11 @@ export function lifecycleAt(run: MobilityLearningRun, time: number) {
       if (event.event === 'MONITORED') state = event.state!;
       if (event.event === 'FALLBACK') state = 'DEGRADED';
     }
-    if (event.event === 'PROMOTED') { owner = 'LSTM'; promotions++; }
-    if (event.event === 'FALLBACK') { owner = 'HoldPosition'; fallbacks++; }
+    if (event.event === 'PROMOTED') { owner = 'LSTM'; servingVersion = event.model_version ?? ''; promotions++; }
+    if (event.event === 'FALLBACK') { owner = 'HoldPosition'; servingVersion = ''; fallbacks++; }
   }
   const matched = run.evaluations.filter(e => e.model === 'LSTM' && e.model_version === version && e.target_ms <= time).length;
-  return { version, state, decision, owner, promotions, fallbacks, matched };
+  return { version, state, decision, owner, servingVersion, promotions, fallbacks, matched };
 }
 
 export function positionMetrics(rows: PositionEvaluation[]) {

@@ -11,6 +11,9 @@ from mobility_online_lstm import tensorflow_runtime, training_data
 from test_mobility_online_buffer import samples, feed
 import test_mobility_ui
 from run_mobility_ui import validate_config
+from audit_mobility_comparison import verify_replayed_positions
+from mobility_learning import displacement_to_gps
+from mobility_online_buffer import REFERENCE
 
 
 class ComparisonModelTest(unittest.TestCase):
@@ -32,7 +35,7 @@ class ComparisonModelTest(unittest.TestCase):
         cfg = test_mobility_ui.UiConfigurationTest().config()
         self.assertEqual(validate_config(cfg)['models'], [])
         self.assertEqual(validate_methods(['TCN', 'IMM/Kalman']), ['IMM/Kalman', 'TCN'])
-        for invalid in ['TCN', None, ['GRU'], ['TCN', 'TCN'], [True]]:
+        for invalid in ['TCN', None, ['UnknownModel'], ['TCN', 'TCN'], [True]]:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 validate_config(dict(cfg, models=invalid))
 
@@ -73,6 +76,19 @@ class ComparisonModelTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'snapshot differs'):
             Candidate.fit('XGBoost', self.tf, self.request, self.snapshot, self.root / 'bad')
         self.assertFalse((self.root / 'bad').exists())
+
+    def test_replay_retries_online_batch_shape_without_relaxing_position_tolerance(self):
+        class BatchSensitiveModel:
+            def predict(self, x):
+                # Emulate accumulated float32 differences in a batched kernel.
+                return np.tile([5 if len(x) > 1 else 0, 0], (len(x), 1))
+        windows = [dict(x=np.zeros((8, 6)), anchor_latitude_deg=47.68,
+                        anchor_longitude_deg=16.65) for _ in range(2)]
+        logged = displacement_to_gps(np.zeros((2, 2)), [[47.68, 16.65]] * 2, REFERENCE)
+        verify_replayed_positions(BatchSensitiveModel(), windows, logged)
+        changed = logged.copy(); changed[0, 0] += .001
+        with self.assertRaisesRegex(ValueError, 'online batch size'):
+            verify_replayed_positions(BatchSensitiveModel(), windows, changed)
 
 
 if __name__ == '__main__':

@@ -1,3 +1,4 @@
+import {hiddenForScope,scopeMatches} from '../../shared/model-view-scope';
 import { CommonModule } from '@angular/common';
 import { Component, ElementRef, EventEmitter, Input, OnChanges, Output, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -14,6 +15,9 @@ import { AlignedLoadScores, buildAlignedLoadScores } from '../../shared/node-loa
 export class NodeLoadComparisonComponent implements OnChanges {
   @Input() data!:NodeLoadRun;
   @Input() node!:LoadNode;
+  @Input() modelScope='all';
+  private previousScope='';
+  private knownModels=new Set<string>();
   @Input() time=0;
   @Input() final=false;
   @Output() seekTime=new EventEmitter<number>();
@@ -29,14 +33,18 @@ export class NodeLoadComparisonComponent implements OnChanges {
 
   ngOnChanges():void {
     if(this.oldData!==this.data || this.oldNode!==this.node) {
+      this.cache=undefined;this.scoreCache=undefined;
       // Live batches replace the data container; preserve model visibility and filters.
       if(this.oldData?.run_id!==this.data.run_id || this.oldNode?.node_id!==this.node.node_id) {
-        this.hidden=new Set();this.closeDetail();this.comparisonOrigin=-1;
+        this.hidden=hiddenForScope(this.view.traces.map(t=>t.model),this.modelScope);this.closeDetail();this.comparisonOrigin=-1;
       }
       this.cache=undefined;
       this.scoreCache=undefined;
       this.oldData=this.data;this.oldNode=this.node;
     }
+    if(this.previousScope!==this.modelScope){this.hidden=hiddenForScope(this.view.traces.map(t=>t.model),this.modelScope);this.previousScope=this.modelScope;}
+    else for(const trace of this.view.traces)if(!this.knownModels.has(trace.model)&&!scopeMatches(trace.model,this.modelScope))this.hidden.add(trace.model);
+    this.knownModels=new Set(this.view.traces.map(t=>t.model));
     if(this.comparisonOrigin>this.time) this.comparisonOrigin=-1;
   }
   get alignedScores():AlignedLoadScores {

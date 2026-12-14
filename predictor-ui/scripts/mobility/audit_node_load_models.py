@@ -32,6 +32,37 @@ def quality(pairs, relative):
                 within_tolerance_percent=float(100 * np.mean(error <= np.maximum(.1, relative * np.abs(actual)))))
 
 
+def replay_saved_vectors(saved, samples, origins, expected_predictions, *, node, model, version):
+    """Replay the worker's exact (1, 192, 1) float32 inference contract.
+
+    Batching several issue times changes the numerical kernel on some CPU
+    backends. A batch-of-N result is not the operation the worker recorded.
+    Keep the original strict tolerance; never rewrite a recorded prediction.
+    """
+    expected_predictions = np.asarray(expected_predictions, dtype=np.float64)
+    require(expected_predictions.shape == (len(origins), 64)
+            and np.isfinite(expected_predictions).all() and (expected_predictions >= 0).all(),
+            'Invalid expected saved-model vectors')
+    maximum = 0.0
+    for at, expected in zip(origins, expected_predictions):
+        inputs = np.asarray([samples[i] for i in range(at - 191, at + 1)], dtype=np.float32).reshape(1, 192, 1)
+        actual = np.asarray(saved(inputs, training=False).numpy())
+        context = 'node=%s model=%s version=%s origin_index=%d' % (node, model, version, at)
+        require(actual.shape == (1, 64) and np.isfinite(actual).all() and (actual >= 0).all(),
+                'Invalid saved-model replay vector: ' + context)
+        actual = actual[0].astype(np.float64)
+        difference = np.abs(actual - expected)
+        maximum = max(maximum, float(difference.max()))
+        mismatch = np.flatnonzero(difference > 1e-3 + 1e-5 * np.abs(expected))
+        if len(mismatch):
+            lead = int(mismatch[np.argmax(difference[mismatch])])
+            raise ValueError('Saved-model replay mismatch: %s lead_steps=%d actual=%.12g recorded=%.12g '
+                             'abs_difference=%.12g; batch_size=1 rtol=1e-5 atol=0.001; '
+                             '%d/64 values outside tolerance. Original predictions were not changed.'
+                             % (context, lead + 1, actual[lead], expected[lead], difference[lead], len(mismatch)))
+    return maximum
+
+
 def audit(output, tf=None):
     output = Path(output)
     summary = read_json(output / 'node_load_model_summary.json')
@@ -49,7 +80,7 @@ def audit(output, tf=None):
         from audit_node_load_baselines import audit as audit_baselines
         baseline_forecasts,baseline_report=audit_baselines(output,replay=tf is not None)
     baseline_name='LR' if modern else 'Persistence'
-    relative = .2 if summary['profile'] == 'candidate' else .1
+    relative = .1 if summary['profile'] == 'observe' else .2
     threshold = 80 if summary['profile'] == 'candidate' else 0
     policy = summary['quality_policy']
     require(policy == dict(matched_targets=64, minimum_within_tolerance_percent=threshold,
@@ -198,6 +229,7 @@ def audit(output, tf=None):
     require(selection_seen == {(n, i) for n, values in samples.items() for i in values if not modern or i>=191}, 'Missing selection samples')
 
     replay_vectors = 0
+    replay_max_abs_difference = 0.0
     for key, version in versions.items():
         node, model, number = key
         origin = version['trained_at_index']; size = version['raw_training_points']
@@ -246,17 +278,19 @@ def audit(output, tf=None):
         close(version['training_seconds'], record['training_seconds'], 'Training timing mismatch')
         if tf is not None:
             saved = tf.keras.models.load_model(folder / 'model.keras', compile=False)
-            inputs = np.asarray([[samples[node][i] for i in range(at - 191, at + 1)] for at in origins], dtype=np.float32)[...,None]
-            actual_predictions = saved(inputs, training=False).numpy()
             expected_predictions = np.asarray([[float(r['predicted_bytes']) for r in sorted(by_origin[(*key, at)], key=lambda r:int(r['target_index']))]
                                                for at in origins])
-            np.testing.assert_allclose(actual_predictions, expected_predictions, rtol=1e-5, atol=1e-3)
+            replay_max_abs_difference = max(replay_max_abs_difference,
+                replay_saved_vectors(saved, samples[node], origins, expected_predictions,
+                                     node=node, model=model, version=number))
             replay_vectors += len(origins)
     return dict(status='PASSED', run_id=output.name, nodes=len(samples), versions=len(versions), forecasts=len(forecasts),
                 matched=len(evaluations), unmatched=len(forecasts)-len(evaluations), selections=len(selections),
                 past_only_training='PASSED', target_matching='PASSED', qualification_and_routing='PASSED',
                 saved_model_replay=('NOT_APPLICABLE_NO_TRAINED_MODELS' if not versions else 'PASSED' if tf is not None else 'NOT_RUN'),
-                replay_vectors=replay_vectors, baselines=baseline_report)
+                replay_vectors=replay_vectors, replay_batch_size=1 if tf is not None else None,
+                replay_max_abs_difference_bytes=replay_max_abs_difference if replay_vectors else None,
+                baselines=baseline_report)
 
 
 if __name__ == '__main__':

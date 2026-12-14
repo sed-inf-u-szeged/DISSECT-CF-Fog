@@ -1,7 +1,7 @@
 'use strict';
 const {distance} = require('./mobility-learning-results');
 const files = ['comparison.json', 'comparison_predictions.csv', 'comparison_evaluations.csv'];
-const methods = ['IMM/Kalman', 'XGBoost', 'TCN'];
+const methods = ['IMM/Kalman', 'XGBoost', 'TCN', 'GRU', 'PatchTST'];
 function check(ok, text) { if (!ok) throw new Error('Mobility comparison: ' + text); }
 function close(a,b) { return Math.abs(a-b) <= 1e-4 + 1e-8*Math.max(Math.abs(a),Math.abs(b)); }
 function buildComparison(texts, run, table) {

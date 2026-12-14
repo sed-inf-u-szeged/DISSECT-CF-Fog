@@ -1,11 +1,9 @@
 import { CommonModule } from '@angular/common';
 import { AfterViewInit, Component, ElementRef, EventEmitter, Input, NgZone, OnChanges, OnDestroy, Output, ViewChild } from '@angular/core';
-import Chart from 'chart.js/auto';
-import annotationPlugin from 'chartjs-plugin-annotation';
+import Chart from '../../shared/replay-charts';
 import { buildLoadTimelineChart, LoadTimeline, LoadTimelineTrace } from '../../shared/node-load-timeline';
 import { LoadCanvasPoint, LoadChartFilters } from '../../shared/node-load-chart';
 
-Chart.register(annotationPlugin);
 
 @Component({
   selector:'app-node-load-model-chart',standalone:true,imports:[CommonModule],
@@ -45,7 +43,7 @@ export class NodeLoadModelChartComponent implements AfterViewInit,OnChanges,OnDe
     const now=v.time/60000;
     const annotations:Record<string,any>={replay:{type:'line',xMin:now,xMax:now,
       borderColor:'#ffd174',borderWidth:1,borderDash:[3,5],adjustScaleRange:false,
-      label:{display:true,content:'Now',position:'end',color:'#ffd174',backgroundColor:'#26262d',font:{size:10}}}};
+      label:{display:true,content:'Replay time',position:'end',color:'#ffd174',backgroundColor:'#26262d',font:{size:10}}}};
     if(!v.final) annotations['futureArea']={type:'box',xMin:now,xMax:plot.maxX,
       backgroundColor:'#ef5b7d0c',borderWidth:0,drawTime:'beforeDatasetsDraw',adjustScaleRange:false};
     const options:any={responsive:true,maintainAspectRatio:false,animation:false,normalized:false,
@@ -56,7 +54,7 @@ export class NodeLoadModelChartComponent implements AfterViewInit,OnChanges,OnDe
           return p ? `Simulation time ${(p.time/60000).toFixed(2)} min` : '';
         },label:(item:{dataset:{label?:string};raw:unknown})=>{
           const p=item.raw as LoadCanvasPoint;
-          const result=[`${item.dataset.label}: ${p.y==null ? '—' : p.y.toLocaleString('en-US',{maximumFractionDigits:4})} bytes`];
+          const result=[`${item.dataset.label}: ${this.metric(p.y)} B`];
           if(p.origin!==undefined) result.push(`Issued ${this.minutes(p.origin)} min · ${p.version} · lead ${p.lead} step(s)`);
           return result;
         }}

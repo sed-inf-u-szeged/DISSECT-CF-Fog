@@ -17,6 +17,7 @@
 .replay-timeline .timeline { min-width: 0; height: 28px; margin: 0; cursor: pointer; }
 .replay-timeline .timeline:disabled { cursor: default; }
 .navigation { flex: 0 0 auto; min-height: 48px; box-sizing: border-box; }
+.replay-speed { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; }
 .content { flex: 1; }
 @media (max-width: 600px) {
   .replay-timeline { grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; padding-inline: 12px; }

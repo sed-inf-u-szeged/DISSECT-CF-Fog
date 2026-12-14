@@ -47,6 +47,71 @@ public final class NodeLoadLearning implements AutoCloseable {
     private final BufferedWriter selections;
     private final BufferedWriter events;
     private NodeLoadListener listener = NodeLoadListener.NONE;
+    private boolean samplingFinished;
+    private boolean closed;
+    private String controlModel = "legacy";
+    private long controlHorizon = INTERVAL;
+    public void setControlHorizon(long horizonMs) {
+        if (!nodes.isEmpty() || horizonMs < INTERVAL || horizonMs > OUTPUT * INTERVAL || horizonMs % INTERVAL != 0)
+            throw new IllegalArgumentException("Set an integral 1-64 minute control horizon before sampling");
+        controlHorizon = horizonMs;
+    }
+    private final Map<String, ControlModelSelector> controlSelectors = new LinkedHashMap<>();
+
+    public ForecastSnapshot controlForecast(String nodeId) {
+        ForecastSnapshot legacy = selectedForecast(nodeId);
+        if ("legacy".equals(controlModel) || legacy.status == ForecastSnapshot.Status.SAMPLING_ENDED
+                || legacy.status == ForecastSnapshot.Status.FAILED || !controlSelectors.containsKey(nodeId)) return legacy;
+        return controlSelectors.get(nodeId).snapshot();
+    }
+
+    void setControlModel(String preferred) {
+        if (!"legacy".equals(preferred) && !"auto".equals(preferred) && !NodeLoadBaselines.METHODS.contains(preferred)
+                && !methods.contains(preferred)) throw new IllegalArgumentException("Control load model is not enabled");
+        controlModel = preferred;
+    }
+
+    private void selectControl(Node node, int index, long time, double actual) throws IOException, JSONException {
+        if ("legacy".equals(controlModel)) return;
+        ControlModelSelector selector = controlSelectors.get(node.id);
+        if (selector == null) {
+            selector = new ControlModelSelector(ForecastSnapshot.Kind.QUEUED_BYTES, runId, node.id, controlModel, profile,
+                    output.resolve("control-load-inputs").resolve(node.id + ".jsonl"), controlHorizon, 0);
+            controlSelectors.put(node.id, selector);
+        }
+        List<ForecastSnapshot> candidates = new ArrayList<>();
+        int target = index + Math.toIntExact(controlHorizon / INTERVAL);
+        for (NodeLoadBaselines.Forecast value : baselines.candidates(node.id, target)) {
+            candidates.add(ForecastSnapshot.queue(runId, node.id, value.method, NodeLoadBaselines.VERSION,
+                    value.method, value.origin * INTERVAL, time, target * INTERVAL, value.value));
+        }
+        for (Version version : versions) {
+            if (version.node != node) continue;
+            Forecast value = version.pending.get(target);
+            if (value != null) candidates.add(ForecastSnapshot.queue(runId, node.id, version.method, version.version,
+                    version.name, value.origin * INTERVAL, time, target * INTERVAL, value.predicted));
+        }
+        selector.observe(time, new double[]{actual}, candidates, true);
+    }
+
+    /** Simulation-thread read; no listener replacement, inference or lifecycle mutation. */
+    public ForecastSnapshot selectedForecast(String nodeId) {
+        if (backend == null) {
+            return ForecastSnapshot.unavailable(ForecastSnapshot.Kind.QUEUED_BYTES, runId, nodeId,
+                    ForecastSnapshot.Status.DISABLED, java.util.OptionalLong.empty());
+        }
+        Node node = nodes.get(nodeId);
+        if (node == null) {
+            return ForecastSnapshot.unavailable(ForecastSnapshot.Kind.QUEUED_BYTES, runId, nodeId,
+                    ForecastSnapshot.Status.NOT_OBSERVED, java.util.OptionalLong.empty());
+        }
+        if (node.selectedInput.status == ForecastSnapshot.Status.FAILED) { return node.selectedInput; }
+        if (samplingFinished || closed) {
+            return ForecastSnapshot.unavailable(ForecastSnapshot.Kind.QUEUED_BYTES, runId, nodeId,
+                    ForecastSnapshot.Status.SAMPLING_ENDED, node.selectedInput.sourceTimeMs);
+        }
+        return node.selectedInput;
+    }
 
     public void setListener(NodeLoadListener listener) { this.listener = java.util.Objects.requireNonNull(listener); if (baselines != null) { baselines.setListener(listener); } }
 
@@ -70,13 +135,15 @@ public final class NodeLoadLearning implements AutoCloseable {
         if (!models.isEmpty() && (python == null || script == null)) {
             throw new IOException("Node-load models require the audited mobility runner");
         }
-        return new NodeLoadLearning(output, models, profile, epochs,
+        NodeLoadLearning result = new NodeLoadLearning(output, models, profile, epochs,
                 python == null || script == null ? null : new NodeLoadModelWorker(python, script, output, epochs));
+        result.setControlModel(System.getenv().getOrDefault("CONTROL_LOAD_MODEL", "legacy"));
+        return result;
     }
 
     NodeLoadLearning(Path output, List<String> methods, String profile, int epochs, Backend backend)
             throws IOException {
-        if (!Arrays.asList("candidate", "observe").contains(profile) || epochs < 1 || epochs > 200
+        if (!Arrays.asList("candidate", "observe", "debug").contains(profile) || epochs < 1 || epochs > 200
                 || methods.stream().distinct().count() != methods.size()
                 || methods.stream().anyMatch(m -> !Arrays.asList("LSTM", "TCN", "GRU", "PatchTST").contains(m))) {
             throw new IllegalArgumentException("Invalid node-load settings");
@@ -84,7 +151,7 @@ public final class NodeLoadLearning implements AutoCloseable {
         this.output = output; this.runId = output.getFileName().toString(); this.methods = new ArrayList<>(methods);
         this.profile = profile; this.epochs = epochs; this.backend = backend;
         policy = new LifecyclePolicy(64, Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE, 200,
-                "candidate".equals(profile) ? 80 : 0, "candidate".equals(profile) ? .20 : .10, .10);
+                "candidate".equals(profile) ? 80 : 0, "observe".equals(profile) ? .10 : .20, .10);
         if (backend == null) { baselines = null; predictions = evaluations = selections = events = null; return; }
         baselines = new NodeLoadBaselines(output, backend);
         predictions = Files.newBufferedWriter(output.resolve("node_load_model_predictions.csv"));
@@ -101,8 +168,11 @@ public final class NodeLoadLearning implements AutoCloseable {
         final String feature;
         final List<Double> history = new ArrayList<>();
         final Map<String, Family> families = new LinkedHashMap<>();
+        ForecastSnapshot selectedInput;
         Node(String id) {
             this.id = id; feature = "node-load/" + runId + "/" + id;
+            selectedInput = ForecastSnapshot.unavailable(ForecastSnapshot.Kind.QUEUED_BYTES, runId, id,
+                    ForecastSnapshot.Status.NOT_OBSERVED, java.util.OptionalLong.empty());
             LifecycleCoordinator baseline = new LifecycleCoordinator("LR", feature, policy);
             baseline.setAutomaticPromotionAllowed(false);
             manager.registerCoordinator(baseline); manager.activateBaseline("LR", feature);
@@ -165,6 +235,8 @@ public final class NodeLoadLearning implements AutoCloseable {
         int index = (int) sampleIndex;
         Node node = nodes.computeIfAbsent(nodeId, Node::new);
         if (index != node.history.size()) { throw new IllegalArgumentException("Node-load grid must be contiguous"); }
+        node.selectedInput = ForecastSnapshot.unavailable(ForecastSnapshot.Kind.QUEUED_BYTES, runId, node.id,
+                ForecastSnapshot.Status.UPDATING, java.util.OptionalLong.of(time));
         node.history.add(actual);
         try {
             baselines.observe(node.id, index, node.history);
@@ -242,7 +314,12 @@ public final class NodeLoadLearning implements AutoCloseable {
             if (chosen != null && selected == null) { throw new IOException("Active model has no next-target forecast"); }
             NodeLoadBaselines.Forecast baseline = selected == null ? baselines.selected(node.id, index + 1) : null;
             if (selected == null && baseline == null) {
-                if (index < INPUT - 1) { return; } // Honest baseline warm-up: no fabricated prediction.
+                if (index < INPUT - 1) {
+                    node.selectedInput = ForecastSnapshot.unavailable(ForecastSnapshot.Kind.QUEUED_BYTES, runId, node.id,
+                            ForecastSnapshot.Status.WARMING_UP, java.util.OptionalLong.of(time));
+                    selectControl(node, index, time, actual);
+                    return;
+                } // Honest baseline warm-up: no fabricated prediction.
                 throw new IOException("No usable load baseline for " + node.id + " at " + index);
             }
             String selectedMethod = chosen == null ? baseline.method : chosen.method;
@@ -254,7 +331,20 @@ public final class NodeLoadLearning implements AutoCloseable {
             listener.emit("SELECTION", new JSONObject().put("node_id", node.id).put("time_ms", time)
                     .put("model", selectedMethod).put("version", selectedVersion)
                     .put("origin_index", origin).put("target_index", index + 1));
-        } catch (JSONException error) { throw new IOException("Invalid node-load worker reply", error); }
+            // Publish only after the entire observation and original listener succeed.
+            node.selectedInput = ForecastSnapshot.queue(runId, node.id, selectedMethod, selectedVersion,
+                    chosen == null ? selectedMethod : chosen.name, origin * INTERVAL, time,
+                    (index + 1L) * INTERVAL, value);
+            selectControl(node, index, time, actual);
+        } catch (JSONException error) {
+            node.selectedInput = ForecastSnapshot.unavailable(ForecastSnapshot.Kind.QUEUED_BYTES, runId, node.id,
+                    ForecastSnapshot.Status.FAILED, java.util.OptionalLong.of(time));
+            throw new IOException("Invalid node-load worker reply", error);
+        } catch (IOException | RuntimeException error) {
+            node.selectedInput = ForecastSnapshot.unavailable(ForecastSnapshot.Kind.QUEUED_BYTES, runId, node.id,
+                    ForecastSnapshot.Status.FAILED, java.util.OptionalLong.of(time));
+            throw error;
+        }
     }
 
     private JSONObject request(String operation, Version version, int index, int count) throws JSONException {
@@ -295,7 +385,10 @@ public final class NodeLoadLearning implements AutoCloseable {
         if (metrics == null) { return new JSONObject(); }
         return new JSONObject().put("matched", metrics.getMatchedSamples()).put("mae_bytes", metrics.getMae())
                 .put("rmse_bytes", metrics.getRmse()).put("smape_percent", metrics.getSmape())
-                .put("within_tolerance_percent", metrics.getAccuracy());
+                .put("within_tolerance_percent", metrics.getAccuracy())
+                .put("meets_80_percent_reference", "observe".equals(profile) ? JSONObject.NULL
+                    : metrics.getMatchedSamples() >= 64 && metrics.getAccuracy() >= 80
+                      && metrics.getSmape() <= 200);
     }
 
     private void event(String kind, Version version, int index) throws IOException, JSONException {
@@ -331,25 +424,31 @@ public final class NodeLoadLearning implements AutoCloseable {
                 .put("input_points", INPUT).put("output_points", OUTPUT).put("forecast_stride", OUTPUT)
                 .put("minimum_training_windows", 32).put("minimum_new_points", 64).put("window_growth_points", 64)
                 .put("model_scope", "PER_RUN_PER_NODE_PER_FAMILY").put("models", new JSONArray(methods)).put("epochs", epochs)
-                .put("profile", profile).put("quality_standard", "EXPERIMENTAL_UNCALIBRATED")
+                .put("profile", profile).put("workflow_debug", "debug".equals(profile))
+                .put("quality_standard", "EXPERIMENTAL_UNCALIBRATED")
                 .put("quality_policy", new JSONObject().put("matched_targets", 64).put("minimum_within_tolerance_percent", policy.getMinimumAccuracy())
                     .put("relative_tolerance", policy.getAccuracyTolerance()).put("absolute_tolerance_bytes", .10)
                     .put("maximum_smape_percent", 200).put("mae_mse_rmse_limits", "UNBOUNDED"))
                 .put("resource_control", false).put("connection_control", false).put("offload_control", false)
                 .put("versions", records).put("final_selected", serving);
         Files.writeString(output.resolve("node_load_model_summary.json"), summary.toString(2));
+        samplingFinished = true;
         System.out.println("NODE_LOAD_MODELS_RECORDED versions=" + versions.size() + " profile=" + profile);
     }
 
     private static void line(BufferedWriter writer, String text) throws IOException { writer.write(text); writer.newLine(); }
 
     @Override public void close() throws IOException {
+        closed = true;
         IOException failure = null;
         for (AutoCloseable resource : new AutoCloseable[] {predictions, evaluations, selections, events, baselines, backend}) {
             if (resource == null) { continue; }
             try { resource.close(); } catch (Exception error) {
                 if (failure == null) { failure = new IOException(error); } else { failure.addSuppressed(error); }
             }
+        }
+        for (ControlModelSelector selector : controlSelectors.values()) {
+            try { selector.close(); } catch (IOException error) { if (failure == null) failure = error; else failure.addSuppressed(error); }
         }
         if (failure != null) { throw failure; }
     }

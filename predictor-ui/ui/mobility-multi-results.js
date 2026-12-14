@@ -1,19 +1,38 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const {StringDecoder} = require('node:string_decoder');
+// A bounded multi-device budget, not a per-device copy of shared CSV data.
+const BUNDLE_LIMIT=2*1024*1024*1024;
+const TEXT_LIMIT=256*1024*1024;
 function check(ok, message) { if (!ok) throw new Error('Multi-device results: ' + message); }
 
 function readMultiMobilityRun(root, build, required, learning, csv) {
   let bytes = 0;
   const canonical = fs.realpathSync(root);
-  function read(relative) {
+  const counted=new Set();
+  function locate(relative) {
     const file = path.join(root, relative);
     check(fs.existsSync(file) && fs.statSync(file).isFile(), 'missing ' + relative);
     const resolved = fs.realpathSync(file);
     check(resolved.startsWith(canonical + path.sep), 'file leaves the selected run');
-    bytes += fs.statSync(file).size;
-    check(bytes <= 256 * 1024 * 1024, 'display bundle exceeds 256 MiB');
-    return fs.readFileSync(file, 'utf8');
+    const size=fs.statSync(file).size;
+    if(!counted.has(relative)){bytes+=size;counted.add(relative);}
+    check(bytes<=BUNDLE_LIMIT,'display bundle exceeds 2 GiB at '+relative);
+    return {file,size};
+  }
+  function read(relative){
+    const {file,size}=locate(relative);
+    check(size<=TEXT_LIMIT,'individual text file exceeds 256 MiB: '+relative);
+    return fs.readFileSync(file,'utf8');
+  }
+  function* chunks(relative){
+    const {file}=locate(relative),fd=fs.openSync(file,'r'),decoder=new StringDecoder('utf8');
+    try{
+      const buffer=Buffer.allocUnsafe(256*1024);let size;
+      while((size=fs.readSync(fd,buffer,0,buffer.length,null))>0)yield decoder.write(buffer.subarray(0,size));
+      const tail=decoder.end();if(tail)yield tail;
+    }finally{fs.closeSync(fd);}
   }
   const manifest = JSON.parse(read('multi-device.json'));
   check(manifest.schema_version === 1 && manifest.status === 'COMPLETE'
@@ -24,7 +43,7 @@ function readMultiMobilityRun(root, build, required, learning, csv) {
   const propertyRows = read('run.properties').replace(/^\uFEFF/, '').split(/\r?\n/).filter(s => s.includes('='));
   const properties = Object.fromEntries(propertyRows.map(s => [s.slice(0, s.indexOf('=')), s.slice(s.indexOf('=') + 1)]));
   check(Number(properties.device_count) === manifest.device_count && properties.load_scope === 'ALL_DEVICES', 'global device count or load scope differs');
-  const shared = Object.fromEntries(['node_load.csv', 'offload_events.csv'].map(name => [name, read(name)]));
+  const shared = Object.fromEntries(['offload_events.csv'].map(name => [name, read(name)]));
   if(fs.existsSync(path.join(root,'node_topology.json'))) shared['node_topology.json']=read('node_topology.json');
   if(properties.infrastructure==='hungary-cities') {
     check(properties.run_id===manifest.run_id && !!shared['node_topology.json'], 'city run identity or topology is missing');
@@ -37,8 +56,9 @@ function readMultiMobilityRun(root, build, required, learning, csv) {
     check(entry.device_id === id && entry.path === 'devices/' + id, 'duplicate, unordered or unsafe device entry');
     const texts = {...shared};
     for (const name of new Set([...required, ...learning.files])) {
-      if (!(name in texts)) texts[name] = read(entry.path + '/' + name);
+      if (name!=='node_load.csv'&&!(name in texts)) texts[name] = read(entry.path + '/' + name);
     }
+    if(fs.existsSync(path.join(root,entry.path,'device_data.csv')))texts['device_data.csv']=read(entry.path+'/device_data.csv');
     const comparison = require('./mobility-comparison-results');
     if (comparison.files.some(name => fs.existsSync(path.join(root,entry.path,name)))) {
       for (const name of comparison.files) texts[name] = read(entry.path + '/' + name);
@@ -47,7 +67,7 @@ function readMultiMobilityRun(root, build, required, learning, csv) {
     if (baselines.markers.some(name=>fs.existsSync(path.join(root,entry.path,name)))) {
       for (const name of baselines.files) if (!(name in texts)) texts[name]=read(entry.path+'/'+name);
     }
-    const data = build(texts, path.basename(root) + ' / Device ' + id, {sharedFrames: true});
+    const data = build(texts, path.basename(root) + ' / Device ' + id, {sharedFrames:true,sharedRun:first,nodeLoadChunks:first?undefined:chunks('node_load.csv')});
     check(data.observations.every(r => r.device_id === i) && data.learning?.device_id === i
       && data.learning.run_id === manifest.run_id && data.learning.samples.length === manifest.expected_observations_per_device,
     'device identity or sample count differs: ' + id);
@@ -80,6 +100,19 @@ function readMultiMobilityRun(root, build, required, learning, csv) {
   }
   const nodeLoad = require('./node-load-results').readNodeLoad(read,
     name => fs.existsSync(path.join(root, name)), csv, manifest.run_id, first.nodes.map(n => n.name));
-  return {...first, label: path.basename(root), devices, multi: manifest, nodeLoad};
+  let orchestration;
+  if (properties.broker_policy !== undefined) {
+    orchestration = JSON.parse(read('broker_orchestration_summary.json'));
+    check(orchestration.schema_version === 1 && orchestration.status === 'COMPLETE'
+      && orchestration.run_id === manifest.run_id && orchestration.broker_policy === properties.broker_policy
+      && ['reactive','cv-prewarm'].includes(orchestration.broker_policy)
+      && orchestration.broker_control === (properties.broker_policy === 'cv-prewarm')
+      && orchestration.association_control === false && orchestration.offload_control === false
+      && Number.isFinite(orchestration.energy_joules) && orchestration.energy_joules >= 0
+      && Number.isFinite(orchestration.disconnected_ms) && orchestration.disconnected_ms >= 0
+      && orchestration.uploaded_bytes === manifest.upload_completed_bytes, 'invalid broker readiness results');
+    for (const entry of devices) entry.data.orchestration=orchestration;
+  }
+  return {...first, label: path.basename(root), devices, multi: manifest, nodeLoad, orchestration};
 }
 module.exports = {readMultiMobilityRun};

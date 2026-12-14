@@ -19,7 +19,9 @@ describe('Mobility lifecycle display', () => {
   });
   it('shows activation and subsequent fallback with the new independent version',()=>{
     expect(lifecycleAt(run,104).owner).toBe('LSTM');
+    expect(lifecycleAt(run,104).servingVersion).toBe('v0001');
     const state=lifecycleAt(run,110);expect(state.owner).toBe('HoldPosition');expect(state.version).toBe('v0002');
+    expect(state.servingVersion).toBe('');
     expect(state.state).toBe('EVALUATING');expect(state.matched).toBe(0);expect(state.fallbacks).toBe(1);
   });
   it('distinguishes no evaluation from zero error and calculates position RMSE',()=>{

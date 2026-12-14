@@ -1,0 +1,150 @@
+<form (ngSubmit)="submit()" #form="ngForm" class="setup" aria-label="Simulation configuration">
+  <div class="setup-main">
+    <section class="card" aria-labelledby="environment-title">
+      <div class="section-heading"><span class="step">01</span><div><h3 id="environment-title">Environment & devices</h3><p>Choose the scale and duration of your simulation.</p></div></div>
+      <div class="environment"><span class="environment-icon" aria-hidden="true">◈</span><div><strong>Hungary city network</strong><p>9 fog nodes · 1 cloud node in Budapest</p></div><span class="tag">Shared infrastructure</span></div>
+      <div class="fields">
+        <label>Devices<input name="devices" type="number" min="1" max="100" step="1" required [(ngModel)]="config.devices" [attr.aria-invalid]="!!fieldError('Devices')"><small>1–100 devices · whole numbers</small><span class="invalid" *ngIf="fieldError('Devices')">{{fieldError('Devices')}}</span></label>
+        <label>Movement duration <span class="unit">min</span><input name="minutes" type="number" min="104" max="1440" step="1" required [(ngModel)]="config.minutes"><small>104–1,440 min · whole numbers</small><span class="invalid" *ngIf="fieldError('Movement duration')">{{fieldError('Movement duration')}}</span></label>
+        <label>Fog access radius <span class="unit">km</span><input name="coverage" type="number" min="1" max="100" step="1" required [(ngModel)]="config.cityCoverageKm"><small>1–100 km per node · whole numbers</small><span class="invalid" *ngIf="fieldError('Fog access radius')">{{fieldError('Fog access radius')}}</span></label>
+      </div>
+    </section>
+    <section class="card" aria-labelledby="movement-title">
+      <div class="section-heading"><span class="step">02</span><div><h3 id="movement-title">Movement & workload</h3><p>Define where devices move and how much data they generate.</p></div></div>
+      <fieldset class="strategy"><legend>Movement strategy</legend>
+        <label class="choice" [class.selected]="strategy==='random-city'"><input type="radio" name="strategy" value="random-city" [(ngModel)]="strategy"><span><strong>Random cities</strong><small>Random starting positions and city destinations, with natural local variation.</small></span></label>
+        <label class="choice" [class.selected]="strategy==='random-walk'"><input type="radio" name="strategy" value="random-walk" [(ngModel)]="strategy"><span><strong>Local random walk</strong><small>Random directions and speeds within a chosen movement radius.</small></span></label>
+        <label class="choice" [class.selected]="strategy==='nomadic'"><input type="radio" name="strategy" value="nomadic" [(ngModel)]="strategy"><span><strong>Fixed route</strong><small>Visit your waypoints in order, with optional return or looping.</small></span></label>
+      </fieldset>
+      <div *ngIf="strategy==='random-city'" class="movement-options">
+        <p class="note">Devices start randomly across the scene, inside or outside fog coverage. Each trip chooses any of the nine fog cities with equal probability, including the current city. Budapest remains the cloud node. Visits to every city are allowed, but not guaranteed.</p>
+        <fieldset class="strategy"><legend>Movement style</legend>
+          <label *ngFor="let style of movementStyles" class="choice" [class.selected]="movementStyle===style.id"><input type="radio" name="movementStyle" [value]="style.id" [(ngModel)]="movementStyle"><span><strong>{{style.name}}</strong><small>{{style.description}}</small></span></label>
+        </fieldset>
+        <span class="invalid" *ngIf="fieldError('Movement style')">{{fieldError('Movement style')}}</span>
+        <div class="fields two">
+          <label>Minimum moving speed <span class="unit">m/s</span><input name="citySpeedMin" type="number" min="0.1" max="50" step="any" required [(ngModel)]="citySpeedMin"><small>0.1–50 m/s · {{citySpeedMin*3.6|number:'1.0-2'}} km/h</small><span class="invalid" *ngIf="fieldError('Minimum speed')">{{fieldError('Minimum speed')}}</span></label>
+          <label>Maximum moving speed <span class="unit">m/s</span><input name="citySpeedMax" type="number" [min]="citySpeedMin" max="50" step="any" required [(ngModel)]="citySpeedMax"><small>At least the minimum · up to 50 m/s · {{citySpeedMax*3.6|number:'1.0-2'}} km/h</small><span class="invalid" *ngIf="fieldError('Maximum speed')">{{fieldError('Maximum speed')}}</span></label>
+        </div>
+        <p class="note">Default 20–27.78 m/s (72–100 km/h). All styles can briefly pause after arrival and can select the same city again. Speed limits apply while moving; pauses can have zero speed. Low speeds and short runs may produce few crossings. Paths are generated during the run, without a preview.</p>
+      </div>
+      <label *ngIf="strategy==='random-walk'" class="placement">Starting locations<select name="placement" [(ngModel)]="config.cityPlacement"><option value="distributed">Distribute across nine fog cities</option><option *ngFor="let city of cities" [value]="city.id">{{city.name}}</option></select></label>
+      <div *ngIf="strategy==='random-walk'" class="movement-options">
+        <label class="placement">Movement area<select name="movementRangeMode" [ngModel]="config.movementRangeMode || 'custom'" (ngModelChange)="config.movementRangeMode=$event"><option value="all-cities">All fog cities · automatic radius</option><option value="custom">Custom movement radius</option></select><span class="invalid" *ngIf="fieldError('Movement area')">{{fieldError('Movement area')}}</span></label>
+        <div class="fields">
+          <label>Minimum speed <span class="unit">m/s</span><input name="speedMin" type="number" min="0" max="50" step="any" required [(ngModel)]="config.speedMin"><small>0–50 m/s · decimals allowed; no greater than maximum speed</small><span class="invalid" *ngIf="fieldError('Minimum speed')">{{fieldError('Minimum speed')}}</span></label>
+          <label>Maximum speed <span class="unit">m/s</span><input name="speedMax" type="number" min="0" max="50" step="any" required [(ngModel)]="config.speedMax"><small>0–50 m/s · decimals allowed; no less than minimum speed</small><span class="invalid" *ngIf="fieldError('Maximum speed')">{{fieldError('Maximum speed')}}</span></label>
+          <label>Movement radius <span class="unit">m</span><input name="radius" type="number" min="1" [max]="movementRadiusMax" step="any" required [readOnly]="automaticMovementRange" [ngModel]="effectiveMovementRadius" (ngModelChange)="config.radius=$event"><small *ngIf="automaticMovementRange">Automatic · farthest fog centre + 5 km, rounded up to km</small><small *ngIf="!automaticMovementRange">1–{{movementRadiusMax|number}} m · up to {{movementRadiusMax/1000}} km</small><small *ngIf="radiusSpeedLimit!==null && !automaticMovementRange">Must also be greater than {{radiusSpeedLimit | number:'1.0-6'}} m (maximum speed × 60 seconds).</small><span class="invalid" *ngIf="fieldError('Movement radius')">{{fieldError('Movement radius')}}</span></label>
+        </div>
+        <ng-container *ngIf="movementRangeAssessment as area">
+          <p class="note">Movement boundary: {{countRange(area.minWithinRadius,area.maxWithinRadius)}} / {{area.cityCount}} fog areas reachable from each occupied starting city. This includes the starting area.</p>
+          <p class="notice" *ngIf="area.minWithinTime < area.cityCount">At the maximum speed and within {{config.minutes}} min, only {{countRange(area.minWithinTime,area.maxWithinTime)}} / {{area.cityCount}} fog areas are within direct reach per starting city, including the starting area. Random travel usually reaches fewer.</p>
+          <details class="workload-help"><summary>Movement range and travel time</summary><p *ngFor="let origin of area.origins">{{origin.city.name}} → {{origin.farthest.name}}: {{origin.distanceM/1000|number:'1.1-1'}} km between centres. Minimum direct time to enter that fog area: <ng-container *ngIf="origin.directMinutes!==null;else stationary">{{origin.directMinutes|number:'1.0-1'}} min at maximum speed.</ng-container><ng-template #stationary>unreachable at zero speed.</ng-template></p><p>Counts describe individual destinations within a distance bound, not a tour or an expected arrival. Fog areas are access circles, not city administrative boundaries.</p></details>
+        </ng-container>
+        <p class="note">Movement radius limits distance from each starting location; it does not change fog coverage. Random direction changes do not guarantee a city crossing. Use coordinate waypoints under Fixed route for a planned crossing.</p>
+      </div>
+      <div *ngIf="strategy==='nomadic'" class="route-editor">
+        <p class="note">Set the start and each waypoint by latitude and longitude. Cities provide reference coordinates and fog coverage; points can be anywhere within the simulation region.</p>
+        <div class="geo-reference">
+          <label>City reference<select name="referenceCity" [(ngModel)]="referenceCity"><option *ngFor="let city of cities" [value]="city.id">{{city.name}}</option></select></label>
+          <p>{{referenceNode.lat|number:'1.4-6'}}° N · {{referenceNode.lon|number:'1.4-6'}}° E<br><small>Fog access radius {{config.cityCoverageKm}} km · reference only</small></p>
+        </div>
+        <div class="fields two">
+          <label>Route speed <span class="unit">m/s</span><input name="speed" type="number" min="0.1" max="50" step="any" required [(ngModel)]="config.speed"><small>0.1–50 m/s</small><span class="invalid" *ngIf="fieldError('Route speed')">{{fieldError('Route speed')}}</span></label>
+          <label>Waypoints after start<input name="geographicCount" type="number" min="1" max="98" step="1" required [ngModel]="geographicCount" (ngModelChange)="resize('geographic',$event)"><small>1–98 points · final point is the destination</small><span class="invalid" *ngIf="fieldError('Waypoint count')">{{fieldError('Waypoint count')}}</span></label>
+        </div>
+        <p class="note">Simulation region: latitude 45–49.5° N, longitude 15–23° E. This region includes the configured fog network and surrounding areas.</p>
+        <div class="geo-point">
+          <div class="geo-point-heading"><strong>Start</strong><span>{{coverageAt(geographicStart)}}</span></div>
+          <div class="geo-point-fields">
+            <label>Latitude <span class="unit">° N</span><input name="startLatitude" type="number" min="45" max="49.5" step="any" required [(ngModel)]="geographicStart.lat"><span class="invalid" *ngIf="fieldError('Start latitude')">{{fieldError('Start latitude')}}</span></label>
+            <label>Longitude <span class="unit">° E</span><input name="startLongitude" type="number" min="15" max="23" step="any" required [(ngModel)]="geographicStart.lon"><span class="invalid" *ngIf="fieldError('Start longitude')">{{fieldError('Start longitude')}}</span></label>
+            <div class="geo-actions"><button type="button" (click)="useReference(geographicStart)">Use reference as start</button></div>
+          </div>
+        </div>
+        <div class="geo-point" *ngFor="let point of geographicWaypoints;let i=index;trackBy:trackRow">
+          <div class="geo-point-heading"><strong>{{i===geographicWaypoints.length-1?'Destination':'Waypoint'}} {{i+1}}</strong><span>{{coverageAt(point)}}</span></div>
+          <div class="geo-point-fields">
+            <label>Latitude <span class="unit">° N</span><input [name]="'latitude-'+point.id" [attr.aria-label]="'Point '+(i+1)+' latitude'" type="number" min="45" max="49.5" step="any" required [(ngModel)]="point.lat"><span class="invalid" *ngIf="fieldError('Point '+(i+1)+' latitude')">{{fieldError('Point '+(i+1)+' latitude')}}</span></label>
+            <label>Longitude <span class="unit">° E</span><input [name]="'longitude-'+point.id" [attr.aria-label]="'Point '+(i+1)+' longitude'" type="number" min="15" max="23" step="any" required [(ngModel)]="point.lon"><span class="invalid" *ngIf="fieldError('Point '+(i+1)+' longitude')">{{fieldError('Point '+(i+1)+' longitude')}}</span></label>
+            <div class="geo-actions"><button type="button" (click)="useReference(point)" [attr.aria-label]="'Use reference coordinates for point '+(i+1)">Use reference</button><button type="button" [disabled]="i===0||!!pendingRemoval" (click)="move('geographic',i,-1)" [attr.aria-label]="'Move point '+(i+1)+' up'">↑</button><button type="button" [disabled]="i===geographicWaypoints.length-1||!!pendingRemoval" (click)="move('geographic',i,1)" [attr.aria-label]="'Move point '+(i+1)+' down'">↓</button><button type="button" [disabled]="geographicWaypoints.length===1||!!pendingRemoval" (click)="requestRemove('geographic',i)" [attr.aria-label]="'Remove point '+(i+1)">×</button></div>
+          </div>
+          <span class="invalid" *ngIf="fieldError('Point '+(i+1))">{{fieldError('Point '+(i+1))}}</span>
+        </div>
+        <button type="button" class="text-button" [disabled]="geographicWaypoints.length>=98||!!pendingRemoval" (click)="resize('geographic',geographicWaypoints.length+1)">+ Add waypoint</button>
+        <div *ngIf="pendingRemoval" class="confirmation" role="alert"><span>Remove {{pendingRemoval.indexes.length}} waypoint(s)? Their entered values will be removed.</span><button type="button" (click)="resolveRemoval(true)">Remove</button><button type="button" (click)="resolveRemoval(false)">Keep waypoints</button></div>
+        <label class="ending">At the end of the route<select name="routeEnd" [(ngModel)]="routeEnd"><option value="stop">Stop at final waypoint</option><option value="return">Return to start, then stop</option><option value="repeat">Loop until movement ends</option></select></label>
+        <p class="note" *ngIf="autoReturn">A return to your start coordinates is added automatically.</p>
+        <p class="note">{{config.devices}} device(s) share this path and start coordinates. Coverage indicates possible access; the simulation chooses the actual connection.</p>
+        <p class="invalid" *ngIf="fieldError('Route')">{{fieldError('Route')}}</p>
+        <app-simulation-route-preview [setup]="this"></app-simulation-route-preview>
+      </div>
+      <div class="workload" aria-label="Device data generation">
+        <h4>Device workload</h4>
+        <div class="fields two">
+          <label>Time pattern<select name="workloadPattern" [(ngModel)]="workloadPattern"><option value="constant">Constant output · no cycle</option><option value="periodic">Periodic bursts · fixed 32-minute cycle</option></select></label>
+          <label *ngIf="workloadPattern==='periodic'">Data variation<select name="workloadVariation" [(ngModel)]="workloadVariation"><option [ngValue]="false">Regular · no random variation</option><option [ngValue]="true">Random variation · ±20%</option></select></label>
+        </div>
+        <div class="workload-explanation" aria-live="polite">
+          <strong>{{config.deviceWorkload==='constant'?'100':config.deviceWorkload==='periodic-burst'?'100–1,900':'80–2,280'}} bytes / device / simulation minute</strong>
+          <p *ngIf="config.deviceWorkload==='constant'">Each device produces the same amount every minute. No burst cycle or random variation.</p>
+          <p *ngIf="config.deviceWorkload==='periodic-burst'">Output rises and falls in a repeating 32-minute cycle. Devices start at different phases.</p>
+          <p *ngIf="config.deviceWorkload==='periodic-noisy'">The same 32-minute base cycle, with an independent ±20% random change for each device and minute. The seed reproduces these changes.</p>
+        </div>
+        <details class="workload-help"><summary>How device output becomes node load</summary><p>These settings control generated data. Node queues also depend on device arrivals, uploads, processing and offloading. A zero queue can still have tasks running.</p><p>Random variation changes the amount, not the 32-minute base period. Constant output has no period. These patterns are independent of model training and evaluation.</p></details>
+      </div>
+      <div class="workload" aria-label="Predictive node capacity control">
+        <h4>Node control</h4>
+        <div class="model-choices"><label><input type="checkbox" name="capacityControl" [(ngModel)]="config.capacityControl">Enable predictive node capacity control</label></div>
+        <p *ngIf="config.capacityControl">Use the selected mobility and workload predictions to adjust node compute capacity within a shared budget. Review the saved decisions in Node control after the run finishes.</p>
+        <p *ngIf="!config.capacityControl">Use the existing simulation capacity rules. This run will not record predictive capacity decisions.</p>
+        <details *ngIf="config.capacityControl" class="workload-help"><summary>Initial capacity settings</summary>
+          <p>Shared budget across all nodes: 32 GiB memory and 0.016 processing units/ms. Up to 8 compute VMs per node, subject to physical availability and the shared budget.</p>
+          <p>Queue clearance target: 5 min. Forecast horizon: 1 min. Startup estimate: 2 min; actual readiness is recorded. Low-demand hold and change cooldown: 2 min each. Drain grace: 1 min.</p>
+          <p>These initial settings are saved with the result. They are not optimized limits. Missing or expired predictions use the controller's recorded fallback.</p>
+        </details>
+      </div>
+    </section>
+    <details class="card options" id="prediction-settings"><summary><span class="step">03</span><span><strong>Prediction settings</strong><small>{{selectedLoadModels.length}} shared trainable families · task-specific baselines</small></span><span class="expand">⌄</span></summary>
+      <fieldset><legend>Trainable model families</legend><p>Select the same families for mobility and workload. Each task trains its own weights and uses its own observed data.</p>
+        <div class="model-choices"><label *ngFor="let model of loadModels"><input type="checkbox" [name]="'family-'+model" [(ngModel)]="loadModelEnabled[model]" [disabled]="model==='LSTM'">{{model}}</label></div>
+        <small>LSTM is included as the reference family. Selected TCN, GRU and PatchTST models are trained for both tasks.</small>
+      </fieldset>
+      <fieldset><legend>Task-specific baselines</legend><p>Mobility: HoldPosition and ConstantVelocity · forecast the next position, 60 seconds ahead.</p>
+        <div class="model-choices"><label><input type="checkbox" name="immBaseline" [(ngModel)]="modelEnabled['IMM/Kalman']">IMM/Kalman</label></div>
+        <p>Workload: ARIMA, LR and SeasonalNaive32 · use 192 observed minutes to forecast 64 future queue samples.</p>
+      </fieldset>
+      <fieldset *ngIf="config.capacityControl"><legend>Forecasts used for node control</legend>
+      <label>Shared model preference<select aria-label="Shared control model preference" [ngModel]="sharedPreference" (ngModelChange)="setSharedPreference($event)" name="sharedControlModel"><option value="auto">Automatic · each task uses recent observed performance</option><option *ngFor="let family of selectedLoadModels" [value]="family">{{family}} · Mobility + Workload</option><option value="custom" disabled>Custom per-task preferences</option></select></label>
+      <p class="hint">The family is shared; each task trains its own weights and qualifies separately. Baselines remain task-specific.</p>
+      <details><summary>Advanced · choose each prediction separately</summary><div class="fields">
+        <label>Mobility model<select name="controlMobilityModel" [(ngModel)]="controlMobilityModel"><option *ngFor="let model of mobilityControlChoices" [value]="model">{{model==='auto'?'Automatic · recent observed performance':model}}</option></select></label>
+        <label>Workload model<select name="controlLoadModel" [(ngModel)]="controlLoadModel"><option *ngFor="let model of loadControlChoices" [value]="model">{{model==='auto'?'Automatic · recent observed performance':model}}</option></select></label>
+        </div></details><p>Preferred trained models need 64 real evaluation targets and must pass their quality rule. Until then, a baseline is used. Each decision records the actual model and version.</p>
+        <small>Changing these preferences starts a new experiment. Switching curves in a saved replay does not recompute its capacity decisions.</small>
+        <p>New runs use a 3-minute control horizon to allow VM startup. Mobility extends each 60-second prediction at constant predicted displacement; this is a controller estimate, not a separately trained 3-minute forecast. Workload uses the corresponding point in its forecast vector. Selection compares 64 shared observed targets at the control horizon.</p>
+      </fieldset>
+      <fieldset><legend>Workload qualification</legend>
+        <label>Qualification rule<select name="loadProfile" [(ngModel)]="loadProfile"><option value="debug">Workflow evaluation · 0% threshold · ±20% tolerance</option><option value="candidate">Quality gate · 80% threshold · ±20% tolerance</option><option value="observe">Legacy evaluation · 0% threshold · ±10% tolerance</option></select></label>
+        <p *ngIf="loadProfile!=='candidate'" class="notice">The 0% threshold tests the lifecycle. An Active model has not necessarily met an accuracy target. Scores remain visible; 64 real targets are still required.</p>
+        <p *ngIf="!config.capacityControl">Load forecasts are observational. They do not control node capacity or task offloading.</p>
+        <p *ngIf="config.capacityControl">The capacity controller uses the selected forecasts. Automatic selection uses only past observed targets. Task offloading keeps its existing rules.</p>
+      </fieldset>
+    </details>
+    <details class="card options" id="execution-settings"><summary><span><strong>Advanced settings</strong><small>Reproducibility, compute resources and connection readiness</small></span><span class="expand">⌄</span></summary>
+      <div class="fields"><div><label class="check"><input type="checkbox" name="automaticSeed" [(ngModel)]="automaticSeed">Generate a random seed for each run</label><label>Manual seed<input [disabled]="automaticSeed" name="seed" type="number" min="0" max="2147483647" step="1" required [(ngModel)]="config.seed"><small>0–2,147,483,647 · use a saved seed to repeat the movement. The chosen seed is saved with the results.</small></label></div><label>Prediction workers<select name="workers" [(ngModel)]="config.workers"><option [ngValue]="1">1 worker</option><option [ngValue]="2">2 workers</option><option [ngValue]="4">4 workers</option></select><small>1, 2 or 4 · no more than the device count</small></label><label>Threads per worker<input name="threads" type="number" min="1" max="8" step="1" required [(ngModel)]="config.workerThreads"><small>1–8 threads · whole numbers</small></label></div>
+      <p>Workers process different devices in parallel. More workers need more memory; the worker count must not exceed the device count.</p>
+      <div class="fields two"><label>Connection readiness<select name="broker" [(ngModel)]="config.brokerPolicy"><option value="reactive">Reactive · prepare when needed</option><option value="cv-prewarm">Predictive · ConstantVelocity prewarm</option></select></label><label>Task drain allowance <span class="unit">min</span><input name="drain" type="number" min="1" max="1440" step="1" required [(ngModel)]="config.drainMinutes"><small>1–1,440 min · whole numbers</small></label></div>
+      <p *ngIf="config.brokerPolicy==='cv-prewarm'">Uses a 60-second ConstantVelocity forecast to reserve the next broker. Actual connection and task allocation remain reactive.</p><p>The drain allowance lets existing tasks finish after movement sampling ends. It does not add training samples.</p>
+    </details>
+  </div>
+  <aside class="run-summary" aria-label="Run summary"><div class="card summary-card"><span class="eyebrow">RUN SUMMARY</span><h3>Your simulation</h3>
+    <dl><dt>Devices</dt><dd>{{config.devices}}</dd><dt>Movement time</dt><dd>{{config.minutes}} min</dd><dt>Movement</dt><dd>{{strategy==='nomadic'?'Fixed route':strategy==='random-city'?'Random cities':strategy==='random-walk'?'Local random walk':'Not selected'}}</dd><dt>Starting locations</dt><dd>{{startLabel}}</dd><ng-container *ngIf="strategy==='random-walk' && effectiveMovementRadius!==null"><dt>Movement radius</dt><dd>{{effectiveMovementRadius!/1000|number:'1.0-3'}} km{{automaticMovementRange?' · automatic':''}}</dd></ng-container><ng-container *ngIf="strategy==='nomadic'"><dt>Route ending</dt><dd>{{endLabel}}</dd></ng-container><dt>Workload</dt><dd>{{config.deviceWorkload==='constant'?'Constant':config.deviceWorkload==='periodic-burst'?'Periodic bursts':'Periodic + variation'}}</dd><dt>Workers / threads</dt><dd>{{config.workers}} / {{config.workerThreads}}</dd><dt>Seed</dt><dd>{{automaticSeed?'Automatic at launch':config.seed}}</dd><ng-container *ngIf="strategy==='random-city'"><dt>Movement style</dt><dd>{{movementStyle}}</dd><dt>Moving speed</dt><dd>{{citySpeedMin}}–{{citySpeedMax}} m/s</dd></ng-container><dt>Node control</dt><dd>{{config.capacityControl?"Predictive capacity":"Native capacity"}}</dd></dl>
+    <div class="summary-models"><strong>Prediction</strong><p>Mobility: {{selectedLoadModels.length}} trainable families, {{modelEnabled['IMM/Kalman']?3:2}} baselines</p><p>Workload: {{selectedLoadModels.length}} trainable families, 3 baselines</p><small *ngIf="selectedLoadModels.length">{{loadProfile==='candidate'?'80% quality gate':'0% lifecycle evaluation · accuracy not gated'}}</small></div>
+    <p class="notice" *ngIf="selectedLoadModels.length && config.minutes<350">This duration may end before load-model qualification. Use 480 minutes to cover training and evaluation. <button type="button" (click)="config.minutes=480">Set 480 min</button></p>
+    <p class="note" *ngIf="!selectedLoadModels.length && config.minutes<192">Load baselines need 192 observed minutes. This run may finish before a load forecast is available.</p>
+    <div class="validation" aria-live="polite" *ngIf="issues.length"><strong>{{issues.length===1?'One setting needs attention':issues.length+' settings need attention'}}</strong><ul><li *ngFor="let issue of issues">{{issue.message}}</li></ul></div>
+    <p class="ready" *ngIf="!issues.length">Configuration ready</p>
+    <button class="primary" type="submit" [disabled]="busy || issues.length>0 || !form.valid">{{busy?'Starting…':'Start simulation'}}</button><small class="save-note">Configuration and results are saved automatically.</small>
+  </div></aside>
+</form>

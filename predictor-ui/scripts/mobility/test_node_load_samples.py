@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from audit_node_load_samples import audit, HEADER, PHASE
+from audit_node_load_samples import audit, HEADER, BYTE_COLUMNS, PHASE
 
 
 class NodeLoadSamplesTest(unittest.TestCase):
@@ -32,10 +32,10 @@ class NodeLoadSamplesTest(unittest.TestCase):
             "transfer_id,time_ms,event,source_node,destination_node,bytes,event_sequence\n"
             "1,60000,START,west,east,10,1\n1,60000,COMPLETE,west,east,10,2\n", encoding="utf-8")
 
-    def save(self):
+    def save(self, header=HEADER):
         (self.root / "node_load_sampling.json").write_text(json.dumps(self.meta), encoding="utf-8")
         with (self.root / "node_load_samples.csv").open("w", encoding="utf-8", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=HEADER)
+            writer = csv.DictWriter(stream, fieldnames=header)
             writer.writeheader()
             writer.writerows(self.rows)
 
@@ -64,6 +64,32 @@ class NodeLoadSamplesTest(unittest.TestCase):
         self.rows[2]["assigned_to_compute_bytes"] = 50
         self.save()
         with self.assertRaisesRegex(ValueError, "Waiting bytes"):
+            audit(self.root)
+
+    def test_optional_bytes_preserve_real_partial_tasks(self):
+        for row in self.rows:
+            row.update(running_task_bytes=0, completed_task_bytes=0)
+        self.rows[2].update(assigned_to_compute_bytes=50, waiting_assignment_bytes=40,
+                            running_tasks=1, completed_tasks_total=1, running_task_bytes=17, completed_task_bytes=33)
+        self.save(HEADER + BYTE_COLUMNS)
+        self.assertEqual(audit(self.root)["rows"], 4)
+        # Assigned input is not already-completed input.
+        self.rows[2]["completed_task_bytes"] = 50
+        self.save(HEADER + BYTE_COLUMNS)
+        with self.assertRaisesRegex(ValueError, "conservation"):
+            audit(self.root)
+
+    def test_partial_or_contradictory_byte_counters_are_rejected(self):
+        for row in self.rows:
+            row.update(running_task_bytes=0)
+        self.save(HEADER + BYTE_COLUMNS[:1])
+        with self.assertRaisesRegex(ValueError, "columns"):
+            audit(self.root)
+        for row in self.rows:
+            row.update(completed_task_bytes=0)
+        self.rows[2]["running_tasks"] = 1
+        self.save(HEADER + BYTE_COLUMNS)
+        with self.assertRaisesRegex(ValueError, "count/bytes"):
             audit(self.root)
 
 

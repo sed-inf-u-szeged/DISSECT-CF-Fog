@@ -18,6 +18,8 @@ import hu.u_szeged.inf.fog.simulator.iot.mobility.GeoLocation;
 import hu.u_szeged.inf.fog.simulator.iot.mobility.MobilityStrategy;
 import hu.u_szeged.inf.fog.simulator.iot.strategy.DeviceStrategy;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * This class is an abstract representation of an IoT device that is capable of generating data 
@@ -27,6 +29,16 @@ import java.util.ArrayList;
  * &ensp; EdgeDevice - capable of processing data locally 
  */
 public abstract class Device extends Timed {
+
+    /** A buffered object is uploaded at most once while its network transfer is pending. */
+    private final Set<String> uploadsInFlight = new HashSet<>();
+
+    public final int getUploadsInFlight() { return uploadsInFlight.size(); }
+
+    /** Optional observation hooks; default devices retain their existing behavior. */
+    protected void dataGenerated(StorageObject object, long time) { }
+
+    protected void uploadCompleted(StorageObject object, Application receiver, long time) { }
 
     /**
      * It stores the time when the last IoT device unsubscribes, i.e.
@@ -187,15 +199,21 @@ public abstract class Device extends Timed {
      * It starts a file transfer with each content of the local storage.  
      */
     private void realTransfer() {
-        this.localMachine.localDisk.contents().stream()
+        final Application receiver = this.application;
+        final Repository destination = this.caRepository;
+        if (receiver == null || destination == null) { return; }
+        new ArrayList<>(this.localMachine.localDisk.contents()).stream()
             .filter(storageObject -> !(storageObject instanceof VirtualAppliance)).forEach(storageObject -> {
-                DeviceDataEvent soe = new DeviceDataEvent(this, storageObject);
+                if (!uploadsInFlight.add(storageObject.id)) { return; }
+                DeviceDataEvent soe = new DeviceDataEvent(this, storageObject, receiver);
                 
                 try {
                     // this.localRepo.requestContentDelivery(so.id, this.caRepository, soe);
-                    NetworkNode.initTransfer(storageObject.size, ResourceConsumption.unlimitedProcessing,
-                            this.localMachine.localDisk, this.caRepository, soe);
+                    ResourceConsumption transfer = NetworkNode.initTransfer(storageObject.size, ResourceConsumption.unlimitedProcessing,
+                            this.localMachine.localDisk, destination, soe);
+                    if (transfer == null) { soe.conCancelled(null); }
                 } catch (NetworkException e) {
+                    soe.conCancelled(null);
                     e.printStackTrace();
                 }
             }
@@ -266,22 +284,26 @@ public abstract class Device extends Timed {
         /**
          * The file that is under transfer.
          */
-        private StorageObject so;
+        private final StorageObject so;
         
         /**
          * Reference to the device performing the file transfer.
          */
-        private Device device;
+        private final Device device;
+        private final Application receiver;
+        private boolean finished;
 
         /**
          * It creates an event for file transfer.
          *
          * @param device the device performing the file transfer
          * @param so the file that is under transfer.
+         * @param receiver the application selected when this transfer starts
          */
-        protected DeviceDataEvent(Device device, StorageObject so) {
+        protected DeviceDataEvent(Device device, StorageObject so, Application receiver) {
             this.so = so;
             this.device = device;
+            this.receiver = receiver;
         }
 
         /**
@@ -289,24 +311,27 @@ public abstract class Device extends Timed {
          */
         @Override
         public void conComplete() {
-            localMachine.localDisk.deregisterObject(this.so);
-            application.receivedData += this.so.size;
+            if (finished) { return; }
+            if (!device.localMachine.localDisk.deregisterObject(this.so)) {
+                throw new IllegalStateException("Uploaded object is missing or locked: " + this.so.id);
+            }
+            finished = true;
+            device.uploadsInFlight.remove(so.id);
+            // A handover can change device.application while this transfer is running.
+            receiver.receivedData += this.so.size;
             this.device.sentData += this.so.size;
+            if (!receiver.isSubscribed()) { receiver.subscribeApplication(); }
+            this.device.uploadCompleted(this.so, receiver, Timed.getFireCount());
         }
 
         /**
-         * Executed when the transfer is unsuccessful. Since it should not happen, 
-         * thus it is considered as a program error, and causes termination.
+         * Keep the buffered object after cancellation; the next device tick can retry.
          */
         @Override
         public void conCancelled(ResourceConsumption problematic) {
-            try {
-                System.err.println(
-                        "Error in Device.java: Deleting StorageObject from the local repository is unsuccessful.");
-                System.exit(0);
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
+            if (finished) { return; }
+            finished = true;
+            device.uploadsInFlight.remove(so.id);
         }
     }
 

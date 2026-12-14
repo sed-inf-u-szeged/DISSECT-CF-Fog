@@ -1,0 +1,31 @@
+.trail-controls, .trail-tools, .trail-choices {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:6px 12px;
+}
+.trail-controls {margin-left:auto}
+.trail-controls:empty {display:none}
+.trail-controls label {margin:0}
+.trail-picker {margin:0 16px 8px; font-size:12px; color:#c7cdd5}
+.trail-tools {margin-block:8px}
+.trail-tools input {
+  max-width:9em; border:1px solid #5b606b; border-radius:4px;
+  padding:4px 6px; background:#1e1e23; color:#edf0f5; font:inherit;
+}
+.trail-tools button {padding:4px 7px}
+.trail-choices {max-height:62px; overflow:auto}
+.trail-choices label {display:inline-flex; align-items:center; gap:5px; white-space:nowrap; cursor:pointer; padding:2px}
+.trail-choices input {margin:0}
+.trails, .focus-mark {pointer-events:none; fill:none}
+.trails {stroke:#ffd174}
+.trails path {stroke-width:1.6px; opacity:.78; vector-effect:non-scaling-stroke; stroke-linejoin:round; stroke-linecap:round}
+.trails.multiple path {stroke-width:1.2px; opacity:.5}
+.trails .inspected path {opacity:1; stroke-width:2px}
+.focus-mark circle, .focus-mark path {stroke:#ff998b; stroke-width:1.8px; vector-effect:non-scaling-stroke}
+.focus-mark .underlay {stroke:#252a2e; stroke-width:4px}
+.focus-mark path {stroke-width:1px}
+.focus-tag rect {stroke:#ff998b}
+.focus-tag text {fill:#ffc2b8; font-weight:400}
+svg:focus-visible {outline:1px solid #e6ca94; outline-offset:-2px}
+@media(max-width:850px) {.trail-controls {margin-left:0}}

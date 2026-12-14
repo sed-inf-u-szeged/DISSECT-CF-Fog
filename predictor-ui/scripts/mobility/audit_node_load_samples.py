@@ -9,6 +9,7 @@ HEADER = ["run_id", "node_id", "sample_index", "time_ms", "sample_phase",
           "waiting_assignment_bytes", "running_tasks", "completed_tasks_total", "connected_devices",
           "device_upload_completed_bytes_derived", "offload_sent_bytes_total", "offload_received_bytes_total",
           "net_received_counter_bytes", "assigned_to_compute_bytes", "incoming_offload_transfers"]
+BYTE_COLUMNS = ["running_task_bytes", "completed_task_bytes"]
 PHASE = "AFTER_EVENTS_AT_TIME"
 CUMULATIVE = ("completed_tasks_total", "device_upload_completed_bytes_derived",
               "offload_sent_bytes_total", "offload_received_bytes_total", "assigned_to_compute_bytes")
@@ -33,7 +34,8 @@ def audit(output):
     require(meta["rows"] == count * len(nodes), "Wrong declared row count")
     with (output / "node_load_samples.csv").open(encoding="utf-8", newline="") as stream:
         reader = csv.DictReader(stream)
-        require(reader.fieldnames == HEADER, "Wrong node sample columns")
+        require(reader.fieldnames in (HEADER, HEADER + BYTE_COLUMNS), "Wrong node sample columns")
+        has_task_bytes = reader.fieldnames == HEADER + BYTE_COLUMNS
         samples = list(reader)
     require(len(samples) == meta["rows"], "Missing or extra sample rows")
     with (output / "offload_events.csv").open(encoding="utf-8", newline="") as stream:
@@ -42,6 +44,7 @@ def audit(output):
             "Offload events out of order")
     sent, received = dict.fromkeys(nodes, 0), dict.fromkeys(nodes, 0)
     previous = {node: dict.fromkeys(CUMULATIVE, 0) for node in nodes}
+    previous_completed_bytes = dict.fromkeys(nodes, 0)
     event_index = 0
     for index in range(count):
         time = index * interval
@@ -68,6 +71,13 @@ def audit(output):
                     and values["offload_received_bytes_total"] == received[node], "Offload boundary/phase mismatch")
             require(values["device_upload_completed_bytes_derived"]
                     == values["net_received_counter_bytes"] + sent[node] - received[node], "Upload accounting mismatch")
+            if has_task_bytes:
+                running_bytes, completed_bytes = (int(row[k]) for k in BYTE_COLUMNS)
+                require(running_bytes >= 0 and completed_bytes >= previous_completed_bytes[node], "Invalid task byte counter")
+                require(running_bytes + completed_bytes == values["assigned_to_compute_bytes"], "Task byte conservation failed")
+                require((values["running_tasks"] == 0) == (running_bytes == 0), "Running count/bytes disagree")
+                require((values["completed_tasks_total"] == 0) == (completed_bytes == 0), "Completed count/bytes disagree")
+                previous_completed_bytes[node] = completed_bytes
             for key in CUMULATIVE:
                 require(values[key] >= previous[node][key], "Cumulative counter decreased: " + key)
                 previous[node][key] = values[key]

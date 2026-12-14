@@ -1,6 +1,6 @@
 export type LoadModel = 'LSTM' | 'TCN' | 'GRU' | 'PatchTST';
-export type LoadMethod = LoadModel | 'ARIMA' | 'LR' | 'Persistence';
-export interface LoadSample { index: number; time_ms: number; value: number; }
+export type LoadMethod = LoadModel | 'ARIMA' | 'LR' | 'SeasonalNaive32' | 'Persistence';
+export interface LoadSample { index: number; time_ms: number; value: number; running_tasks?:number; completed_tasks?:number; running_task_bytes?:number; completed_task_bytes?:number; }
 export interface LoadForecast {
   node_id: string; model: LoadMethod; version: string;
   origin_index: number; origin_ms: number; target_index: number; target_ms: number;
@@ -22,6 +22,7 @@ export interface LoadPolicy {
   relative_tolerance: number; absolute_tolerance_bytes: number;
 }
 export interface NodeLoadRun {
+  selectionPolicy?: 'aligned-baseline-v1';
   run_id: string; interval_ms: number; nodes: LoadNode[]; models: LoadModel[];
-  baselines?: ('ARIMA'|'LR')[]; policy?: LoadPolicy; profile?: string; hasBaseline: boolean;
+  baselines?: ('ARIMA'|'LR'|'SeasonalNaive32')[]; policy?: LoadPolicy; profile?: string; hasBaseline: boolean;
 }

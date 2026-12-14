@@ -41,11 +41,24 @@ controller is connected.
 | `net_received_counter_bytes` | Application received-data accounting after outgoing and completed incoming offloads. This is not a monotonic upload counter. |
 | `assigned_to_compute_bytes` | Cumulative bytes assigned to computation. Assignment does not mean completion. |
 | `incoming_offload_transfers` | Incoming transfers still outstanding; a count, not bytes. |
+| `running_task_bytes` (U03+) | Sum of actual input bytes belonging to executing tasks. This is not the partially processed portion of those tasks. |
+| `completed_task_bytes` (U03+) | Cumulative input bytes of tasks whose compute completion callback has fired. This is not output-file size. |
 
 Values aggregate the node's applications. Waiting bytes are a queue stock, not
 CPU utilisation, arrival rate, predicted load, or energy. Derive interval flows
 from consecutive cumulative counters within the same run and node. Offloaded
 data must not be counted again as newly generated work.
+
+The U03 counters are recorded at task allocation/completion, including tasks
+smaller than the configured task size. They satisfy
+`assigned_to_compute_bytes = running_task_bytes + completed_task_bytes`.
+The same optional columns are appended to `node_load.csv`, and are sent in live
+node events and minute samples. Existing schema versions remain readable:
+both new columns must be present together, or both absent in older exports.
+Missing historical values appear as **Not recorded**, never as measured zero.
+The sampler and UI audits reject inconsistent counters. No samples are added
+during draining; the final event snapshot can therefore differ from the last
+minute sample.
 
 ## Run and audit
 

@@ -27,6 +27,18 @@ public class SmartDevice extends Device {
      * After that the content of the local storage will be registered as stuck data.
      */
     private int iterationCounter;
+
+    /** Optional absolute scenario deadline. Unconfigured legacy scenarios keep their tick limit. */
+    private long drainDeadlineMillis = -1;
+
+    public final void setDrainDeadlineMillis(long deadline) {
+        if (deadline <= 0 || deadline == Long.MAX_VALUE) {
+            throw new IllegalArgumentException("Drain deadline must be a positive finite absolute time");
+        }
+        this.drainDeadlineMillis = deadline;
+    }
+
+    public final long getDrainDeadlineMillis() { return drainDeadlineMillis; }
     
     /**
      * The amount of the total stuck data in all devices' storage.
@@ -110,7 +122,16 @@ public class SmartDevice extends Device {
                     == this.localMachine.localDisk.getMaxStorageCapacity()) {
                 this.stopMeter();
             } else {
-                if (++this.iterationCounter > 100) {
+                if (drainDeadlineMillis >= 0) {
+                    // Movement and upload retries must continue across long coverage gaps.
+                    // The bounded caller still rejects incomplete byte accounting at the deadline.
+                    if (Timed.getFireCount() >= drainDeadlineMillis) {
+                        SimLogger.logRun("WARNING: device drain deadline reached with buffered data in "
+                                + this.localMachine.localDisk.getName());
+                        this.stopMeter();
+                        SmartDevice.stuckData += calculateStuckData();
+                    }
+                } else if (++this.iterationCounter > 100) {
                     SimLogger.logRun("WARNING: 100 iteration after the device stopped metering, "
                             + "IoT data are still stuck in " + this.localMachine.localDisk.getName() 
                             + "'s local storage (the device's actual position are not covered by any node.)");

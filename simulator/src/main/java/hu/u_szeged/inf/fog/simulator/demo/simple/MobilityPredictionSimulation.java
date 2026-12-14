@@ -33,7 +33,15 @@ import hu.u_szeged.inf.fog.simulator.prediction.lifecycle.LifecycleManager;
 import hu.u_szeged.inf.fog.simulator.prediction.mobility.MobilityPositionBaselines;
 import hu.u_szeged.inf.fog.simulator.prediction.mobility.MobilityLifecycleAdapter;
 import hu.u_szeged.inf.fog.simulator.prediction.FixedIntervalSampler;
+import hu.u_szeged.inf.fog.simulator.prediction.balance.CapacityControlConfig;
+import hu.u_szeged.inf.fog.simulator.prediction.balance.CapacitySimulationLoop;
+import hu.u_szeged.inf.fog.simulator.prediction.balance.CapacityTraceWriter;
+import hu.u_szeged.inf.fog.simulator.prediction.balance.PredictiveCapacityController;
+import hu.u_szeged.inf.fog.simulator.prediction.balance.MobilityForecastAdapter;
 import hu.u_szeged.inf.fog.simulator.prediction.NodeLoadLearning;
+import hu.u_szeged.inf.fog.simulator.prediction.ControlModelSelector;
+import hu.u_szeged.inf.fog.simulator.prediction.ForecastSnapshot;
+import hu.u_szeged.inf.fog.simulator.prediction.mobility.PredictiveBrokerWarmup;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -59,6 +67,9 @@ public class MobilityPredictionSimulation {
         long sequence;
         long flushed = System.nanoTime();
         long loadWritten;
+        boolean predictionBatch;
+        final ArrayList<org.json.JSONObject> deferred = new ArrayList<>();
+        final Map<String, java.util.List<org.json.JSONObject>> deferredFrames = new HashMap<>();
 
         LivePreview(Path file, MobilityScenarioConfig config, String runId, int count, org.json.JSONArray nodes) throws Exception {
             this.runId = runId;
@@ -82,9 +93,30 @@ public class MobilityPredictionSimulation {
         }
 
         void emit(org.json.JSONObject row) throws Exception {
+            if (predictionBatch) { deferred.add(row); return; }
             row.put("sequence", ++sequence);
             writer.write(row.toString()); writer.newLine();
             if (System.nanoTime() - flushed >= 200_000_000L) { writer.flush(); flushed = System.nanoTime(); }
+        }
+
+        void beginPredictionBatch() { predictionBatch = true; }
+
+        void predictionCompleted(int id, long now, org.json.JSONObject state, org.json.JSONObject comparison) throws Exception {
+            String device = Integer.toString(id);
+            lifecycle.put(device, state);
+            if (comparison != null) comparisons.put(device, comparison);
+            for (org.json.JSONObject frame : deferredFrames.getOrDefault(device, java.util.List.of())) {
+                if (frame.getLong("time_ms") < now) continue;
+                frame.put("lifecycle", state);
+                if (comparison != null) frame.put("comparison", comparison);
+            }
+        }
+
+        void flushPredictionBatch() throws Exception {
+            predictionBatch = false;
+            for (org.json.JSONObject row : deferred) emit(row);
+            deferred.clear(); deferredFrames.clear();
+            writer.flush(); flushed = System.nanoTime();
         }
 
         void training(int device, long now, MobilityLifecycleAdapter lifecycle, String command) throws Exception {
@@ -108,6 +140,10 @@ public class MobilityPredictionSimulation {
                 org.json.JSONObject state = lifecycle.get(device.deviceId);
                 if (state != null) { row.put("lifecycle", state); }
                 if (sampled) { row.put("baselines", device.positionBaselines.preview()); }
+                // Task-drain frames may follow the last sampled observation before
+                // finish() joins it. They must inherit that completed final state too.
+                if (predictionBatch) deferredFrames.computeIfAbsent(device.deviceId,
+                        ignored -> new java.util.ArrayList<>()).add(row);
                 emit(row);
             } catch (Exception e) { throw new IllegalStateException("Cannot write live preview", e); }
         }
@@ -121,7 +157,9 @@ public class MobilityPredictionSimulation {
                     long completed = app.utilisedVms.stream().mapToLong(vm -> vm.taskCounter).sum();
                     nodes.put(new org.json.JSONObject().put("node", app.computingAppliance.name)
                             .put("waiting_bytes", app.receivedData - app.processedData)
-                            .put("running_tasks", running).put("completed_tasks", completed));
+                            .put("running_tasks", running).put("completed_tasks", completed)
+                            .put("running_task_bytes", MobilityTaskMetrics.runningBytes(app))
+                            .put("completed_task_bytes", MobilityTaskMetrics.completedBytes(app)));
                 }
                 boolean draining = ledger.devices.stream().allMatch(d -> now > d.stopTime + STEP);
                 emit(new org.json.JSONObject().put("type", "LOAD").put("time_ms", now)
@@ -151,6 +189,7 @@ public class MobilityPredictionSimulation {
 
         @Override
         public void findApplication() {
+            Application previousConnection = device.application;
             ArrayList<Application> available = getAvailableApplications();
             if (available.stream().noneMatch(app -> app.computingAppliance.broker.vm.getState()
                     == VirtualMachine.State.RUNNING)) {
@@ -167,6 +206,12 @@ public class MobilityPredictionSimulation {
             chosenApplication = available.contains(device.application) ? device.application
                     : available.stream().findFirst().orElse(null);
             MobilityEvent.refresh(device, chosenApplication);
+            if (device instanceof ObservedDevice) {
+                ObservedDevice observed = (ObservedDevice) device;
+                if (observed.readiness != null) {
+                    observed.readiness.connectionChanged(observed.deviceId, previousConnection, device.application);
+                }
+            }
         }
     }
 
@@ -198,6 +243,7 @@ public class MobilityPredictionSimulation {
 
         void snapshot(BufferedWriter writer, ObservedDevice device, String kind) {
             long now = Timed.getFireCount();
+            if ("FINAL".equals(kind)) for (ObservedDevice d : devices) d.recordData("FINAL", now);
             long generated = devices.stream().mapToLong(d -> d.generatedData).sum();
             long uploaded = devices.stream().mapToLong(MobilityDeviceMetrics::uploadCompletedBytes).sum();
             StringBuilder rows = new StringBuilder();
@@ -218,6 +264,9 @@ public class MobilityPredictionSimulation {
                 if (uploads < get(previousUploads, app) || waiting < 0) {
                     throw new IllegalStateException("Invalid application accounting");
                 }
+                if (app.processedData != MobilityTaskMetrics.runningBytes(app) + MobilityTaskMetrics.completedBytes(app)) {
+                    throw new IllegalStateException("Assigned task bytes are not running or completed");
+                }
                 previousUploads.put(app, uploads);
                 totalUploads += uploads;
                 totalAccounted += app.receivedData;
@@ -225,7 +274,7 @@ public class MobilityPredictionSimulation {
                         + uploads + "," + outgoing + "," + incoming + "," + app.receivedData + ","
                         + app.processedData + "," + waiting + "," + running + "," + completed + ","
                         + app.incomingData + "," + app.deviceList.size() + "," + generated
-                        + "," + uploaded + "," + inFlightBytes + "," + eventSequence + "\n");
+                        + "," + uploaded + "," + inFlightBytes + "," + eventSequence + "," + MobilityTaskMetrics.runningBytes(app) + "," + MobilityTaskMetrics.completedBytes(app) + "\n");
             }
             if (totalUploads != uploaded || totalAccounted != uploaded) {
                 throw new IllegalStateException("Device/application byte conservation failed");
@@ -310,12 +359,33 @@ public class MobilityPredictionSimulation {
 
     /** A shared node clock for load forecasting, independent of device callbacks. */
     private static void simulateWithNodeSamples(TransferLedger ledger, MobilityScenarioConfig config,
-            Path output, ComputingAppliance... nodes) throws IOException, org.json.JSONException {
+            Path output, MultiBridge bridge, CapacityControlConfig capacityConfig, ComputingAppliance... nodes) throws IOException, org.json.JSONException {
+        try {
+            for (ObservedDevice device : ledger.devices) {
+                device.setDrainDeadlineMillis(config.simulationLimitMillis());
+            }
+            runWithNodeSamples(ledger, config, output, bridge, capacityConfig, nodes);
+        } catch (IOException | org.json.JSONException | RuntimeException error) {
+            try {
+                Files.writeString(output.resolve("drain-state.json"), drainState(config, ledger)
+                        .put("status", "FAILED").put("error", error.toString()).toString(2));
+            } catch (Exception diagnosticError) { error.addSuppressed(diagnosticError); }
+            throw error;
+        }
+        Files.writeString(output.resolve("drain-state.json"), drainState(config, ledger).toString(2));
+    }
+
+    private static void runWithNodeSamples(TransferLedger ledger, MobilityScenarioConfig config,
+            Path output, MultiBridge bridge, CapacityControlConfig capacityConfig, ComputingAppliance... nodes) throws IOException, org.json.JSONException {
         String runId = output.getFileName().toString();
         long sampleUntil = ledger.devices.stream().mapToLong(d -> d.stopTime + STEP).max().orElseThrow();
         long count;
         try (BufferedWriter writer = Files.newBufferedWriter(output.resolve("node_load_samples.csv"));
-                NodeLoadLearning learning = NodeLoadLearning.fromEnvironment(output)) {
+                NodeLoadLearning learning = NodeLoadLearning.fromEnvironment(output);
+                CapacityTraceWriter capacityTrace = capacityConfig == null ? null
+                    : new CapacityTraceWriter(output, runId, capacityConfig,
+                            java.util.Arrays.stream(nodes).map(n -> n.name).collect(java.util.stream.Collectors.toList()))) {
+            if (capacityConfig != null) learning.setControlHorizon(capacityConfig.demand.forecastHorizonMs);
             if (livePreview != null) {
                 org.json.JSONArray ids = new org.json.JSONArray();
                 for (ComputingAppliance node : nodes) { ids.put(node.name); }
@@ -325,14 +395,19 @@ public class MobilityPredictionSimulation {
             write(writer, "run_id,node_id,sample_index,time_ms,sample_phase,waiting_assignment_bytes,"
                     + "running_tasks,completed_tasks_total,connected_devices,device_upload_completed_bytes_derived,"
                     + "offload_sent_bytes_total,offload_received_bytes_total,net_received_counter_bytes,"
-                    + "assigned_to_compute_bytes,incoming_offload_transfers");
-            count = FixedIntervalSampler.simulate(STEP, sampleUntil, config.simulationLimitMillis(), (index, time) -> {
+                    + "assigned_to_compute_bytes,incoming_offload_transfers,running_task_bytes,completed_task_bytes");
+            PredictiveCapacityController controller = capacityConfig == null ? null
+                    : new PredictiveCapacityController(runId, capacityConfig, java.util.List.of(nodes), capacityTrace);
+            FixedIntervalSampler.SampleWriter sample = (index, time) -> {
+                if (bridge != null) bridge.barrier(time);
                 for (ComputingAppliance node : nodes) {
-                    long net = 0, assigned = 0, sent = 0, received = 0, incoming = 0, running = 0, completed = 0;
+                    long net = 0, assigned = 0, sent = 0, received = 0, incoming = 0, running = 0, completed = 0, runningBytes = 0, completedBytes = 0;
                     java.util.HashSet<hu.u_szeged.inf.fog.simulator.iot.Device> connected = new java.util.HashSet<>();
                     for (Application app : node.applications) {
                         net += app.receivedData;
                         assigned += app.processedData;
+                        runningBytes += MobilityTaskMetrics.runningBytes(app);
+                        completedBytes += MobilityTaskMetrics.completedBytes(app);
                         sent += ledger.get(ledger.sent, app);
                         received += ledger.get(ledger.received, app);
                         incoming += app.incomingData;
@@ -345,17 +420,69 @@ public class MobilityPredictionSimulation {
                     write(writer, runId + "," + node.name + "," + index + "," + time + "," + FixedIntervalSampler.PHASE
                             + "," + (net - assigned) + "," + running + "," + completed + "," + connected.size()
                             + "," + (net + sent - received) + "," + sent + "," + received + "," + net
-                            + "," + assigned + "," + incoming);
+                            + "," + assigned + "," + incoming + "," + runningBytes + "," + completedBytes);
                     if (livePreview != null) {
                         try {
                             livePreview.nodeLoad("SAMPLE", new org.json.JSONObject().put("node_id", node.name)
                                     .put("time_ms", time).put("index", index).put("value", net - assigned)
-                                    .put("running_tasks", running).put("completed_tasks", completed));
+                                    .put("running_tasks", running).put("completed_tasks", completed)
+                            .put("running_task_bytes", runningBytes)
+                            .put("completed_task_bytes", completedBytes));
                         } catch (org.json.JSONException error) { throw new IOException(error); }
                     }
                     learning.observe(node.name, index, time, net - assigned);
                 }
-            });
+            };
+            if (controller == null) {
+                count = FixedIntervalSampler.simulate(STEP, sampleUntil, config.simulationLimitMillis(), sample);
+            } else {
+                if (bridge == null) { throw new IllegalArgumentException("Capacity control requires multi-device forecast sources"); }
+                try {
+                    count = CapacitySimulationLoop.simulate(STEP, sampleUntil, config.simulationLimitMillis(), sample, ended -> {
+                        long now = Timed.getFireCount();
+                        bridge.barrier(now);
+                        java.util.List<PredictiveCapacityController.DeviceInput> inputs = new ArrayList<>();
+                        for (ObservedDevice device : ledger.devices) {
+                            java.util.Optional<MobilityForecastAdapter.ServiceId> connected = device.application == null
+                                    ? java.util.Optional.empty() : java.util.Optional.of(new MobilityForecastAdapter.ServiceId(
+                                            device.application.computingAppliance.name, device.application.name));
+                            inputs.add(new PredictiveCapacityController.DeviceInput(device.deviceId,
+                                    bridge.controlForecast(Integer.parseInt(device.deviceId)),
+                                    new MobilityForecastAdapter.ConnectionObservation(runId, device.deviceId, now, connected)));
+                        }
+                        boolean producersSettled = ended && ledger.devices.stream().allMatch(d -> !d.isSubscribed()
+                                && d.generatedData == MobilityDeviceMetrics.uploadCompletedBytes(d));
+                        controller.step(learning::controlForecast, inputs, ended, producersSettled);
+                    });
+                    if (!controller.execution.isFinished()) {
+                        String unfinished = ledger.devices.stream()
+                                .filter(d -> d.isSubscribed() || d.generatedData != MobilityDeviceMetrics.uploadCompletedBytes(d))
+                                .map(d -> "device " + d.deviceId + ": buffered=" + d.calculateStuckData()
+                                        + " B, upload transfers=" + d.getUploadsInFlight() + ", active=" + d.isSubscribed())
+                                .collect(java.util.stream.Collectors.joining("; "));
+                        throw new IllegalStateException("Capacity control did not settle at " + Timed.getFireCount()
+                                + " ms (limit " + config.simulationLimitMillis() + " ms; next event " + Timed.getNextFire()
+                                + " ms). " + unfinished + ". Inspect drain-state.json; retain this FAILED run");
+                    }
+                    Files.writeString(output.resolve("capacity-control-summary.json"), new org.json.JSONObject()
+                            .put("schema_version", 1).put("mode", "predictive-capacity-v1").put("run_id", runId)
+                            .put("decisions", controller.decisionCount()).put("finished", true)
+                            .put("remaining_compute_processing_per_ms", controller.execution.commitments().processingPerMs)
+                            .put("remaining_compute_memory_bytes", controller.execution.commitments().memoryBytes)
+                            .put("start_requests", controller.execution.startReceipts().size())
+                            .put("release_events", controller.execution.events().stream().filter(e -> e.action
+                                    == hu.u_szeged.inf.fog.simulator.application.CapacityLifecycleExecutor.Action.RELEASED).count())
+                            .put("startup_delay_assumption_ms", capacityConfig.startupDelayMs)
+                            .put("trace_schema_version", 1)
+                            .put("trace_file", CapacityTraceWriter.FILE_NAME)
+                            .put("energy_optimization", false).toString(2));
+                    capacityTrace.complete(controller);
+                } catch (IOException | org.json.JSONException | RuntimeException error) {
+                    try { capacityTrace.failure(error); }
+                    catch (RuntimeException traceError) { error.addSuppressed(traceError); }
+                    throw error;
+                }
+            }
             learning.finish();
         }
         org.json.JSONArray nodeIds = new org.json.JSONArray();
@@ -554,11 +681,15 @@ public class MobilityPredictionSimulation {
 
     private static final class ObservedDevice extends SmartDevice {
         private final BufferedWriter observations;
+        private final BufferedWriter dataHistory;
+        private long dataSequence;
         private final MobilitySampleRecorder samples;
         private final MobilityPositionBaselines positionBaselines;
         private final SampleSink shadow;
         private final String deviceId;
+        private PredictiveBrokerWarmup readiness;
         private final DeviceWorkloadProfile workload;
+        private final long workloadSeed;
         private final BufferedWriter demand;
         private long measurementIndex;
         private final BufferedWriter predictions;
@@ -578,17 +709,21 @@ public class MobilityPredictionSimulation {
         ObservedDevice(MobilityStrategy movement, PhysicalMachine machine, long stop,
                 BufferedWriter observations, BufferedWriter predictions,
                 BufferedWriter evaluations, BufferedWriter loads, TransferLedger ledger, MobilitySampleRecorder samples, ShadowBridge shadow,
-                DeviceWorkloadProfile workload, BufferedWriter demand, MobilityPositionBaselines positionBaselines) {
-            this("0", movement, machine, stop, observations, predictions, evaluations, loads, ledger, samples, shadow, workload, demand, positionBaselines);
+                DeviceWorkloadProfile workload, long workloadSeed, BufferedWriter demand, MobilityPositionBaselines positionBaselines, BufferedWriter dataHistory) {
+            this("0", movement, machine, stop, observations, predictions, evaluations, loads, ledger, samples, shadow, workload, workloadSeed, demand, positionBaselines, dataHistory);
         }
 
         ObservedDevice(String deviceId, MobilityStrategy movement, PhysicalMachine machine, long stop,
                 BufferedWriter observations, BufferedWriter predictions, BufferedWriter evaluations,
                 BufferedWriter loads, TransferLedger ledger, MobilitySampleRecorder samples, SampleSink shadow,
-                DeviceWorkloadProfile workload, BufferedWriter demand, MobilityPositionBaselines positionBaselines) {
+                DeviceWorkloadProfile workload, long workloadSeed, BufferedWriter demand, MobilityPositionBaselines positionBaselines, BufferedWriter dataHistory) {
             super(START, stop, 100, STEP, movement, new StableConnection(), machine, 50, false);
             this.deviceId = deviceId;
+            this.dataHistory = dataHistory;
+            write(dataHistory, "device_id,time_ms,sequence,event,generated_bytes,upload_completed_bytes");
+            recordData("INITIAL", Timed.getFireCount());
             this.workload = workload;
+            this.workloadSeed = workloadSeed;
             this.demand = demand;
             this.observations = observations;
             this.samples = samples;
@@ -602,11 +737,28 @@ public class MobilityPredictionSimulation {
         }
 
         @Override
+        protected void dataGenerated(hu.mta.sztaki.lpds.cloud.simulator.io.StorageObject object, long time) {
+            recordData("GENERATED", time);
+            if (readiness != null) readiness.generated(deviceId, object, time);
+        }
+
+        @Override
+        protected void uploadCompleted(hu.mta.sztaki.lpds.cloud.simulator.io.StorageObject object, Application receiver, long time) {
+            recordData("UPLOADED", time);
+            if (readiness != null) readiness.uploaded(deviceId, object, receiver, time);
+        }
+
+        private void recordData(String event, long time) {
+            write(dataHistory, deviceId + "," + time + "," + (++dataSequence) + "," + event
+                    + "," + generatedData + "," + MobilityDeviceMetrics.uploadCompletedBytes(this));
+        }
+
+        @Override
         public void tick(long fires) {
             String oldNode = previousObservedNode;
             long measurementTime = Timed.getFireCount();
             if (measurementTime >= startTime && measurementTime < stopTime) {
-                fileSize = workload.bytesAt(Integer.parseInt(deviceId), measurementIndex);
+                fileSize = workload.bytesAt(Integer.parseInt(deviceId), measurementIndex, workloadSeed);
                 write(demand, deviceId + "," + measurementIndex + "," + measurementTime + "," + fileSize);
                 measurementIndex++;
             }
@@ -621,6 +773,10 @@ public class MobilityPredictionSimulation {
                 if (now <= stopTime + STEP) {
                     String sample = samples.recordAndGet(deviceId, now, current.latitude, current.longitude, currentNode);
                     positionBaselines.observe(now, current.latitude, current.longitude, currentNode, now < stopTime + STEP);
+                    if (readiness != null) {
+                        try { readiness.observe(deviceId, now, application, positionBaselines.preview(), now < stopTime + STEP); }
+                        catch (org.json.JSONException error) { throw new IOException("Invalid readiness forecast", error); }
+                    }
                     if (shadow != null) { shadow.observe(sample, now, now < stopTime + STEP, current); }
                 }
             } catch (IOException error) {
@@ -699,54 +855,99 @@ public class MobilityPredictionSimulation {
                 transitions.get(PowerTransitionGenerator.PowerStateKind.host));
     }
 
-    /** One Python process; each device has its own Java coordinator and output directory. */
+    /** Independent device partitions; all lifecycle mutations remain on the simulation thread. */
     private static final class MultiBridge implements AutoCloseable {
-        private final Process process;
-        private final java.io.BufferedReader replies;
-        private final BufferedWriter requests;
-        private final java.util.concurrent.ExecutorService reader = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "mobility-multi-reader"); t.setDaemon(true); return t;
-        });
+        private final ArrayList<hu.u_szeged.inf.fog.simulator.prediction.mobility.MobilityWorkerProcess> workers = new ArrayList<>();
         private final ArrayList<MobilityLifecycleAdapter> lifecycles = new ArrayList<>();
+        private final ArrayList<ControlModelSelector> controlSelectors = new ArrayList<>();
+        private final String controlModel = System.getenv().getOrDefault("CONTROL_MOBILITY_MODEL", "legacy");
+        private final java.util.Map<Integer, double[]> actualInputs = new java.util.HashMap<>();
+
+        ForecastSnapshot controlForecast(int id) {
+            return "legacy".equals(controlModel) ? lifecycles.get(id).selectedForecast() : controlSelectors.get(id).snapshot();
+        }
+        private final ArrayList<PendingReply> pending = new ArrayList<>();
+        private final boolean[] inFlight;
         private final String runId;
+        private final Path directory;
         private final int expected;
+        private final int workerCount;
         private final long[] observed;
         private final long[] predicted;
         private final long[] bridgeNanos;
+        private long barriers;
+        private int maxInFlight;
 
-        MultiBridge(Path output, int count, int expected) throws Exception {
-            this.runId = output.getFileName().toString();
+        private static final class PendingReply {
+            final int device;
+            final long now, started;
+            final boolean forecastAllowed;
+            final java.util.concurrent.Future<java.util.List<String>> result;
+            PendingReply(int device, long now, boolean allowed, long started,
+                    java.util.concurrent.Future<java.util.List<String>> result) {
+                this.device = device; this.now = now; forecastAllowed = allowed;
+                this.started = started; this.result = result;
+            }
+        }
+
+        static int workerCount(int devices) {
+            String setting = System.getenv("MOBILITY_WORKERS");
+            int count = setting == null ? 1 : Integer.parseInt(setting);
+            if ((count != 1 && count != 2 && count != 4) || count > devices) {
+                throw new IllegalArgumentException("Use 1, 2 or 4 mobility workers, at most the device count");
+            }
+            return count;
+        }
+
+        static String scheduling(int workers) {
+            return workers == 1 ? "SEQUENTIAL_SHARED_WORKER" : "BARRIER_DEVICE_PARTITION_V1";
+        }
+
+        MultiBridge(Path output, int count, int expected, MobilityScenarioConfig scenario, long controlHorizon) throws Exception {
+            directory = output;
+            runId = output.getFileName().toString();
             this.expected = expected;
+            workerCount = workerCount(count);
+            inFlight = new boolean[count];
             observed = new long[count]; predicted = new long[count]; bridgeNanos = new long[count];
             String python = System.getenv("MOBILITY_SHADOW_PYTHON");
             String script = System.getenv("MOBILITY_SHADOW_SCRIPT");
             String policy = System.getenv("MOBILITY_SHADOW_MODEL");
             if (python == null || script == null || policy == null) {
-                reader.shutdownNow();
                 throw new IllegalArgumentException("Multi-device mode requires the multi-device Python runner");
             }
-            for (int i = 0; i < count; i++) { Files.createDirectories(output.resolve("devices").resolve(Integer.toString(i))); }
-            process = new ProcessBuilder(python, "-u", script, "--training", policy, "--output", output.toString(),
-                    "--devices", Integer.toString(count), "--run-id", runId, "--observations", Integer.toString(expected))
-                    .redirectError(output.resolve("shadow-worker.log").toFile()).start();
-            replies = new java.io.BufferedReader(new java.io.InputStreamReader(process.getInputStream(), java.nio.charset.StandardCharsets.UTF_8));
-            requests = new BufferedWriter(new java.io.OutputStreamWriter(process.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8));
             try {
-                if (!"READY\tMOBILITY_MULTI_CLOSED_LOOP_V1".equals(receive(120))) { throw new IOException("Multi-device worker did not become ready"); }
                 for (int i = 0; i < count; i++) {
+                    Path child = output.resolve("devices").resolve(Integer.toString(i));
+                    Files.createDirectories(child);
                     lifecycles.add(new MobilityLifecycleAdapter(LifecycleManager.getInstance(),
-                            output.resolve("devices").resolve(Integer.toString(i)), runId, Integer.toString(i), expected, true));
+                            child, runId, Integer.toString(i), expected, true));
+                    if (!"legacy".equals(controlModel)) controlSelectors.add(new ControlModelSelector(
+                            ForecastSnapshot.Kind.POSITION, runId, Integer.toString(i), controlModel, "candidate",
+                            child.resolve("control-model-selection.jsonl"), controlHorizon,
+                            scenario.isCityTripDevice(i) ? scenario.deviceSpeedMetersPerSecond(i) : scenario.maximumSpeedMetersPerSecond()));
                 }
-            } catch (Exception error) { close(); throw error; }
-        }
-
-        private String receive(int seconds) throws Exception {
-            java.util.concurrent.Future<String> task = reader.submit(() -> replies.readLine());
-            try {
-                String line = task.get(seconds, java.util.concurrent.TimeUnit.SECONDS);
-                if (line == null || line.length() > 8192) { throw new IOException("Invalid multi-device worker reply; see shadow-worker.log"); }
-                return line;
-            } catch (Exception error) { task.cancel(true); process.destroyForcibly(); throw error; }
+                if (workerCount > 1) writePool("RUNNING");
+                // Launch all processes before waiting for TensorFlow initialization.
+                for (int i = 0; i < workerCount; i++) {
+                    Path log = output.resolve("shadow-worker.log");
+                    if (workerCount > 1) {
+                        Path shard = output.resolve("workers").resolve(Integer.toString(i));
+                        Files.createDirectories(shard);
+                        log = shard.resolve("shadow-worker.log");
+                    }
+                    workers.add(new hu.u_szeged.inf.fog.simulator.prediction.mobility.MobilityWorkerProcess(
+                            java.util.List.of(python, "-u", script, "--training", policy, "--output", output.toString(),
+                                    "--devices", Integer.toString(count), "--run-id", runId,
+                                    "--observations", Integer.toString(expected),
+                                    "--workers", Integer.toString(workerCount), "--worker-index", Integer.toString(i)),
+                            log, 300));
+                }
+                for (var worker : workers) worker.ready();
+            } catch (Exception error) {
+                try { close(); } catch (IOException cleanup) { error.addSuppressed(cleanup); }
+                throw error;
+            }
         }
 
         SampleSink session(int id) {
@@ -754,84 +955,172 @@ public class MobilityPredictionSimulation {
                 long started = System.nanoTime();
                 MobilityLifecycleAdapter lifecycle = lifecycles.get(id);
                 try {
+                    if (inFlight[id]) throw new IOException("Previous device reply must settle before the next observation");
+                    if (workerCount > 1 && livePreview != null) livePreview.beginPredictionBatch();
                     lifecycle.observe(runId, Integer.toString(id), now, actual.latitude, actual.longitude, forecastAllowed);
-                    requests.write("DEVICE\t" + id); requests.newLine();
-                    requests.write("OBS\t" + forecastAllowed + "\t" + sample); requests.newLine();
+                    actualInputs.put(id, new double[]{actual.latitude, actual.longitude});
                     String command = lifecycle.control();
                     if (livePreview != null) livePreview.training(id, now, lifecycle, command);
-                    requests.write("CONTROL\t" + command); requests.newLine(); requests.flush();
-                    String prefix = "DEVICE\t" + id + "\t";
-                    int messages = 0;
-                    org.json.JSONObject comparison = null;
-                    while (true) {
-                        String response = receive(300);
-                        if (!response.startsWith(prefix)) { throw new IOException("Worker reply belongs to another device"); }
-                        response = response.substring(prefix.length());
-                        if (response.startsWith("COMPARISON\t")) {
-                            if (comparison != null) { throw new IOException("Duplicate comparison preview"); }
-                            comparison = new org.json.JSONObject(response.substring("COMPARISON\t".length()));
-                            if (comparison.getLong("time_ms") != now) { throw new IOException("Stale comparison preview"); }
-                            continue;
-                        }
-                        if (response.startsWith("LIFECYCLE\t")) {
-                            if (++messages > 3) { throw new IOException("Excess lifecycle messages"); }
-                            lifecycle.accept(response.substring("LIFECYCLE\t".length()));
-                            continue;
-                        }
-                        if (!response.equals("WAIT\t" + now)) {
+                    var result = workers.get(id % workerCount).submit(id, "OBS\t" + forecastAllowed + "\t" + sample, command);
+                    PendingReply request = new PendingReply(id, now, forecastAllowed, started, result);
+                    inFlight[id] = true;
+                    if (workerCount == 1) {
+                        accept(request);
+                    } else {
+                        pending.add(request);
+                        maxInFlight = Math.max(maxInFlight, pending.size());
+                    }
+                } catch (Exception error) {
+                    lifecycle.fail(error.toString());
+                    throw new IOException("Device " + id + " prediction failed; retain run logs", error);
+                }
+            };
+        }
+
+        /** Join before any next-minute targets and before the node-learning callback. */
+        void barrier(long boundary) throws IOException {
+            if (pending.isEmpty()) return;
+            try {
+                barriers++;
+                for (PendingReply request : pending) {
+                    if (request.now > boundary || (request.forecastAllowed && boundary >= request.now + STEP)) {
+                        throw new IOException("Prediction barrier crossed a forecast target");
+                    }
+                    accept(request);
+                }
+                pending.clear();
+                if (livePreview != null) livePreview.flushPredictionBatch();
+            } catch (Exception error) {
+                throw new IOException("Parallel prediction barrier failed", error);
+            }
+        }
+
+        private void accept(PendingReply request) throws Exception {
+            int id = request.device;
+            MobilityLifecycleAdapter lifecycle = lifecycles.get(id);
+            org.json.JSONObject comparison = null;
+            int messages = 0;
+            boolean terminal = false;
+            try {
+                for (String response : request.result.get()) {
+                    if (terminal) throw new IOException("Worker data after terminal response");
+                    if (response.startsWith("COMPARISON\t")) {
+                        if (comparison != null) throw new IOException("Duplicate comparison preview");
+                        comparison = new org.json.JSONObject(response.substring("COMPARISON\t".length()));
+                        if (comparison.getLong("time_ms") != request.now) throw new IOException("Stale comparison preview");
+                    } else if (response.startsWith("LIFECYCLE\t")) {
+                        if (++messages > 3) throw new IOException("Excess lifecycle messages");
+                        lifecycle.accept(response.substring("LIFECYCLE\t".length()));
+                    } else {
+                        if (!response.equals("WAIT\t" + request.now)) {
                             String[] fields = response.split("\t");
-                            if (fields.length != 5 || !fields[0].equals("PRED") || !forecastAllowed
-                                    || Long.parseLong(fields[1]) != now || Long.parseLong(fields[2]) != now + STEP
+                            if (fields.length != 5 || !fields[0].equals("PRED") || !request.forecastAllowed
+                                    || Long.parseLong(fields[1]) != request.now || Long.parseLong(fields[2]) != request.now + STEP
                                     || !Double.isFinite(Double.parseDouble(fields[3])) || Math.abs(Double.parseDouble(fields[3])) > 90
                                     || !Double.isFinite(Double.parseDouble(fields[4])) || Math.abs(Double.parseDouble(fields[4])) > 180) {
                                 throw new IOException("Multi-device prediction time or coordinates differ");
                             }
                             predicted[id]++;
                         }
-                        lifecycle.endObservation();
-                        if (livePreview != null) {
-                            livePreview.lifecycle.put(Integer.toString(id), lifecycle.preview());
-                            if (comparison != null) { livePreview.comparisons.put(Integer.toString(id), comparison); }
-                        }
-                        observed[id]++;
-                        break;
+                        terminal = true;
                     }
-                } catch (Exception error) {
-                    lifecycle.fail(error.toString());
-                    throw new IOException("Device " + id + " prediction failed; retain run logs", error);
-                } finally { bridgeNanos[id] += System.nanoTime() - started; }
-            };
+                }
+                if (!terminal) throw new IOException("Worker response is incomplete");
+                lifecycle.endObservation();
+                if (!"legacy".equals(controlModel)) controlSelectors.get(id).observe(request.now, actualInputs.get(id),
+                        lifecycle.controlCandidates(comparison), request.forecastAllowed);
+                if (livePreview != null) {
+                    livePreview.predictionCompleted(id, request.now, lifecycle.preview(), comparison);
+                }
+                observed[id]++;
+                inFlight[id] = false;
+            } catch (Exception error) {
+                lifecycle.fail(error.toString());
+                throw error;
+            } finally {
+                bridgeNanos[id] += System.nanoTime() - request.started;
+            }
+        }
+
+        private void writePool(String status) throws Exception {
+            org.json.JSONObject state = new org.json.JSONObject().put("schema_version", 1).put("status", status)
+                    .put("run_id", runId).put("device_count", observed.length).put("worker_processes", workerCount)
+                    .put("scheduling", scheduling(workerCount)).put("connection_control", false);
+            org.json.JSONArray metrics = new org.json.JSONArray();
+            org.json.JSONArray shards = new org.json.JSONArray();
+            if ("COMPLETE".equals(status)) {
+                java.util.Map<String, org.json.JSONObject> byDevice = new java.util.HashMap<>();
+                for (int i = 0; i < workerCount; i++) {
+                    Path file = directory.resolve("workers").resolve(Integer.toString(i)).resolve("multi-worker.json");
+                    org.json.JSONObject shard = new org.json.JSONObject(Files.readString(file));
+                    if (!"COMPLETE".equals(shard.getString("status")) || !runId.equals(shard.getString("run_id"))
+                            || shard.getInt("worker_index") != i || shard.getInt("worker_processes") != workerCount
+                            || shard.getLong("pid") != workers.get(i).pid()) throw new IOException("Worker shard identity differs");
+                    org.json.JSONArray entries = shard.getJSONArray("devices");
+                    for (int j = 0; j < entries.length(); j++) {
+                        org.json.JSONObject entry = entries.getJSONObject(j);
+                        String id = entry.getString("device_id");
+                        if (Integer.parseInt(id) % workerCount != i || byDevice.put(id, entry) != null) {
+                            throw new IOException("Worker ownership overlaps or differs");
+                        }
+                    }
+                    shards.put(new org.json.JSONObject().put("index", i).put("pid", workers.get(i).pid())
+                            .put("path", "workers/" + i + "/multi-worker.json"));
+                }
+                if (byDevice.size() != observed.length) throw new IOException("Missing worker device results");
+                for (int i = 0; i < observed.length; i++) {
+                    org.json.JSONObject entry = byDevice.get(Integer.toString(i));
+                    if (entry == null) throw new IOException("Missing device in worker partitions");
+                    metrics.put(entry);
+                }
+                state.put("devices", metrics).put("workers", shards).put("observations", (long) observed.length * expected)
+                        .put("prediction_origins", (long) observed.length * (expected - 9));
+            }
+            Files.writeString(directory.resolve("multi-worker.json"), state.toString(2));
         }
 
         void finish(Path output) throws Exception {
-            requests.write("END"); requests.newLine(); requests.flush();
-            String result = receive(120);
-            int count = observed.length;
-            if (!result.equals("DONE\t" + count + "\t" + ((long) count * expected) + "\t" + ((long) count * (expected - 9)))) {
-                throw new IOException("Incomplete multi-device worker: " + result);
+            barrier(Timed.getFireCount());
+            for (int i = 0; i < workerCount; i++) {
+                int owned = (observed.length - 1 - i) / workerCount + 1;
+                workers.get(i).finish(owned, expected);
             }
-            requests.close();
-            if (!process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS) || process.exitValue() != 0) { throw new IOException("Multi-device worker failed"); }
             StringBuilder timings = new StringBuilder("device_id,observations,prediction_origins,bridge_wall_seconds\n");
-            for (int i = 0; i < count; i++) {
-                if (observed[i] != expected || predicted[i] != expected - 9) { throw new IOException("Device stream incomplete: " + i); }
+            for (int i = 0; i < observed.length; i++) {
+                if (observed[i] != expected || predicted[i] != expected - 9 || inFlight[i]) {
+                    throw new IOException("Device stream incomplete: " + i);
+                }
                 lifecycles.get(i).finish();
                 timings.append(i).append(',').append(observed[i]).append(',').append(predicted[i]).append(',')
                         .append(bridgeNanos[i] / 1e9).append('\n');
             }
+            if (workerCount > 1) writePool("COMPLETE");
             Files.writeString(output.resolve("bridge-timings.csv"), timings.toString());
+            org.json.JSONArray assignment = new org.json.JSONArray();
+            for (int i = 0; i < observed.length; i++) assignment.put(new org.json.JSONObject()
+                    .put("device_id", Integer.toString(i)).put("worker_index", i % workerCount)
+                    .put("worker_pid", workers.get(i % workerCount).pid()));
+            Files.writeString(output.resolve("worker-pool.json"), new org.json.JSONObject()
+                    .put("schema_version", 1).put("status", "COMPLETE").put("run_id", runId)
+                    .put("worker_processes", workerCount).put("scheduling", scheduling(workerCount))
+                    .put("barrier_interval_ms", workerCount == 1 ? 0 : STEP).put("barriers", barriers)
+                    .put("max_in_flight", workerCount == 1 ? 1 : maxInFlight).put("assignment", assignment)
+                    .put("scope", "MOBILITY_SHADOW_ONLY_CV_PREWARM_REMAINS_SYNCHRONOUS")
+                    .put("simulated_compute_latency_ms", 0).toString(2));
         }
 
         @Override public void close() throws IOException {
-            if (process.isAlive()) { process.destroyForcibly(); }
-            reader.shutdownNow();
             IOException failure = null;
+            for (var worker : workers) {
+                try { worker.close(); } catch (IOException error) { failure = error; }
+            }
             for (MobilityLifecycleAdapter lifecycle : lifecycles) {
                 try { lifecycle.close(); } catch (IOException error) { failure = error; }
             }
-            try { requests.close(); } catch (IOException error) { failure = error; }
-            try { replies.close(); } catch (IOException error) { failure = error; }
-            if (failure != null) { throw failure; }
+            for (ControlModelSelector selector : controlSelectors) {
+                try { selector.close(); } catch (IOException error) { failure = error; }
+            }
+            if (failure != null) throw failure;
         }
     }
 
@@ -848,7 +1137,7 @@ public class MobilityPredictionSimulation {
         }
     }
 
-    private static org.json.JSONObject drainState(MobilityScenarioConfig config, TransferLedger ledger) throws Exception {
+    private static org.json.JSONObject drainState(MobilityScenarioConfig config, TransferLedger ledger) throws org.json.JSONException {
         org.json.JSONArray nodes = new org.json.JSONArray();
         for (Application app : Application.allApplications) {
             nodes.put(new org.json.JSONObject().put("node", app.computingAppliance.name)
@@ -856,8 +1145,22 @@ public class MobilityPredictionSimulation {
                     .put("running_tasks", app.utilisedVms.stream().filter(MobilityTaskMetrics::isRunning).count())
                     .put("incoming_offload_transfers", app.incomingData));
         }
-        return new org.json.JSONObject().put("simulation_time_ms", Timed.getFireCount())
+        org.json.JSONArray devices = new org.json.JSONArray();
+        for (ObservedDevice device : ledger.devices) {
+            devices.put(new org.json.JSONObject().put("device_id", device.deviceId)
+                    .put("subscribed", device.isSubscribed()).put("generation_stop_ms", device.stopTime)
+                    .put("drain_deadline_ms", device.getDrainDeadlineMillis())
+                    .put("generated_bytes", device.generatedData)
+                    .put("upload_completed_bytes", MobilityDeviceMetrics.uploadCompletedBytes(device))
+                    .put("buffered_bytes", device.calculateStuckData()).put("uploads_in_flight", device.getUploadsInFlight())
+                    .put("latitude", device.geoLocation.latitude).put("longitude", device.geoLocation.longitude)
+                    .put("connected_node", device.application == null ? org.json.JSONObject.NULL
+                            : device.application.computingAppliance.name));
+        }
+        return new org.json.JSONObject().put("schema_version", 2).put("simulation_time_ms", Timed.getFireCount())
                 .put("simulation_limit_ms", config.simulationLimitMillis()).put("drain_allowance_ms", config.drainMillis())
+                .put("limit_reached", Timed.getFireCount() >= config.simulationLimitMillis())
+                .put("event_queue_empty", Timed.getNextFire() == -1).put("devices", devices)
                 .put("next_event_ms", Timed.getNextFire())
                 .put("subscribed_devices", ledger.devices.stream().filter(d -> d.isSubscribed()).count())
                 .put("pending_device_forecasts", ledger.devices.stream().filter(d -> d.pending != null).count())
@@ -900,18 +1203,30 @@ public class MobilityPredictionSimulation {
                 .put("coverage_semantics", "synthetic device access; cloud has no direct device coverage");
     }
 
-    private static void runMulti(MobilityScenarioConfig config, Path xml, Path parent, int count, boolean openUi) throws Exception {
+    private static void runMulti(MobilityScenarioConfig config, Path xml, Path parent, int count, boolean openUi,
+            Path capacityFile, CapacityControlConfig capacityConfig) throws Exception {
         if (config.observationCount() < 105) { throw new IllegalArgumentException("Multi-device lifecycle requires at least 104 duration_minutes"); }
         Files.createDirectories(parent);
         Path output = Files.createTempDirectory(parent, "mobility-multi-").toAbsolutePath();
         String runId = output.getFileName().toString();
         config.save(output);
+        if (capacityFile != null) { Files.copy(capacityFile, output.resolve("capacity-control.properties")); }
         org.json.JSONObject manifest = new org.json.JSONObject().put("schema_version", 1).put("status", "RUNNING")
                 .put("run_id", runId).put("device_count", count).put("expected_observations_per_device", config.observationCount())
                 .put("duration_ms", config.durationMillis()).put("drain_allowance_ms", config.drainMillis())
                 .put("simulation_limit_ms", config.simulationLimitMillis())
-                .put("connection_control", false).put("worker_processes", 1).put("scheduling", "SEQUENTIAL_SHARED_WORKER")
-                .put("random_stream", "SHARED_SEED_SYNCER");
+                .put("connection_control", false).put("capacity_control", capacityConfig != null)
+                .put("capacity_mode", capacityConfig == null ? "native" : "predictive-capacity-v1")
+                .put("worker_processes", MultiBridge.workerCount(count))
+                .put("scheduling", MultiBridge.scheduling(MultiBridge.workerCount(count)))
+                .put("broker_policy", config.brokerPolicy()).put("broker_control", config.brokerPolicy().equals("cv-prewarm"))
+                .put("random_stream", config.isRandomCity() ? "PER_DEVICE_SPLIT_STREAMS_JAVA_RANDOM" : "SHARED_SEED_SYNCER");
+        manifest.put("control_input_policy", "capacity-input-v2")
+                .put("control_horizon_ms", capacityConfig == null ? STEP : capacityConfig.demand.forecastHorizonMs);
+        if (capacityConfig != null) {
+            manifest.put("capacity_trace_schema_version", 1)
+                    .put("capacity_trace_file", CapacityTraceWriter.FILE_NAME);
+        }
         Path manifestPath = output.resolve("multi-device.json");
         Files.writeString(manifestPath, manifest.toString(2));
         long started = System.nanoTime();
@@ -946,6 +1261,7 @@ public class MobilityPredictionSimulation {
             }
             org.json.JSONObject topology = topology(config, runId, nodes);
             Files.writeString(output.resolve("node_topology.json"), topology.toString(2));
+            PredictiveBrokerWarmup readiness = resources.keep(new PredictiveBrokerWarmup(output, config.brokerPolicy(), nodes, config.durationMillis()));
             String liveFile = System.getenv("MOBILITY_LIVE_FILE");
             if (liveFile != null && !liveFile.isBlank()) {
                 livePreview = resources.keep(new LivePreview(Path.of(liveFile), config, runId, count, topology.getJSONArray("nodes")));
@@ -953,8 +1269,9 @@ public class MobilityPredictionSimulation {
             write(transfers, "transfer_id,time_ms,event,source_node,destination_node,bytes,event_sequence");
             write(loads, "time_ms,sample_kind,node,device_upload_completed_bytes_derived,offload_sent_bytes,offload_received_bytes,net_received_counter_bytes,"
                     + "assigned_to_compute_bytes,waiting_assignment_bytes,running_tasks,completed_tasks,incoming_offload_transfers,connected_devices,"
-                    + "device_generated_bytes,device_upload_completed_bytes_total,offload_in_flight_bytes_total,offload_event_sequence");
-            MultiBridge bridge = resources.keep(new MultiBridge(output, count, config.observationCount()));
+                    + "device_generated_bytes,device_upload_completed_bytes_total,offload_in_flight_bytes_total,offload_event_sequence,running_task_bytes,completed_task_bytes");
+            MultiBridge bridge = resources.keep(new MultiBridge(output, count, config.observationCount(), config,
+                    capacityConfig == null ? STEP : capacityConfig.demand.forecastHorizonMs));
             org.json.JSONArray entries = new org.json.JSONArray();
             for (int i = 0; i < count; i++) {
                 String id = Integer.toString(i);
@@ -966,16 +1283,23 @@ public class MobilityPredictionSimulation {
                 write(predictions, "device_id,origin_ms,target_ms,origin_node,node_latitude,node_longitude,radius_m,hold_latitude,hold_longitude,velocity_latitude,velocity_longitude");
                 write(evaluations, "device_id,origin_ms,target_ms,origin_node,actual_node,actual_latitude,actual_longitude,distance_to_origin_node_m,actual_exit,hold_exit,velocity_exit");
                 MobilitySampleRecorder samples = resources.keep(new MobilitySampleRecorder(child.resolve("mobility_samples.csv"), runId));
-                new ObservedDevice(id, config.movement(config.simulationLimitMillis(), config.deviceStart(i)), deviceMachine("mobility-device-" + id), START + config.durationMillis(),
-                        observations, predictions, evaluations, loads, ledger, samples, bridge.session(i), config.deviceWorkload(), demand,
-                        resources.keep(new MobilityPositionBaselines(child, runId, id)));
+                new ObservedDevice(id, config.movementForDevice(config.simulationLimitMillis(), i), deviceMachine("mobility-device-" + id), START + config.durationMillis(),
+                        observations, predictions, evaluations, loads, ledger, samples, bridge.session(i), config.deviceWorkload(), config.seed(), demand,
+                        resources.keep(new MobilityPositionBaselines(child, runId, id)), resources.writer(child.resolve("device_data.csv")));
                 GeoLocation origin = config.deviceStart(i);
                 org.json.JSONObject entry = new org.json.JSONObject().put("device_id", id).put("path", "devices/" + id)
                         .put("start_latitude", origin.latitude).put("start_longitude", origin.longitude);
-                if (config.isCityTopology()) { entry.put("start_node", CityTopology.deviceOrigin(config.cityPlacement(), i).name); }
+                entry.put("movement_profile", config.deviceMovementProfile(i));
+                entry.put("control_maximum_speed_m_s", config.isCityTripDevice(i)
+                        ? config.deviceSpeedMetersPerSecond(i) : config.maximumSpeedMetersPerSecond());
+                if (!config.isRandomWalk() && !config.isRandomCity()) { entry.put("movement_speed_m_s", config.deviceSpeedMetersPerSecond(i)); }
+                if (config.isCityTopology() && !config.hasGeographicRoute() && !config.isRandomCity()) { entry.put("start_node", CityTopology.deviceOrigin(config.cityPlacement(), i).name); }
                 entries.put(entry);
             }
-            simulateWithNodeSamples(ledger, config, output, nodes.toArray(new ComputingAppliance[0]));
+            for (ObservedDevice device : ledger.devices) device.readiness = readiness;
+            manifest.put("devices", entries);
+            Files.writeString(manifestPath, manifest.toString(2));
+            simulateWithNodeSamples(ledger, config, output, bridge, capacityConfig, nodes.toArray(new ComputingAppliance[0]));
             org.json.JSONObject drain = drainState(config, ledger);
             Files.writeString(output.resolve("drain-state.json"), drain.toString(2));
             manifest.put("drain_state", drain);
@@ -996,6 +1320,7 @@ public class MobilityPredictionSimulation {
             long generated = ledger.devices.stream().mapToLong(d -> d.generatedData).sum();
             long uploaded = ledger.devices.stream().mapToLong(MobilityDeviceMetrics::uploadCompletedBytes).sum();
             if (ledger.inFlightBytes != 0 || assigned != generated || uploaded != generated) { throw new IllegalStateException("Multi-device final byte conservation failed"); }
+            readiness.finish();
             String common = "schema_version=2\nposition_baselines=early-position-v1\nrun_id=" + runId + "\nseed=" + config.seed() + "\ninterval_ms=" + STEP
                     + (config.isCityTopology() ? "" : "\nnode_radius_m=1000\nnode_separation_m=1600")
                     + "\nscenario_name=" + config.name() + config.metadata()
@@ -1008,6 +1333,7 @@ public class MobilityPredictionSimulation {
                 Path child = output.resolve("devices").resolve(device.deviceId);
                 Files.writeString(child.resolve("run.properties"), common + "device_start_latitude_deg=" + config.deviceStart(Integer.parseInt(device.deviceId)).latitude
                         + "\ndevice_start_longitude_deg=" + config.deviceStart(Integer.parseInt(device.deviceId)).longitude
+                        + "\ndevice_movement_profile=" + config.deviceMovementProfile(Integer.parseInt(device.deviceId))
                         + "\ndevice_id=" + device.deviceId + "\nissued=" + device.issued
                         + "\nmatched=" + device.matched + "\ndevice_generated_bytes=" + device.generatedData
                         + "\ndevice_uploaded_bytes=" + MobilityDeviceMetrics.uploadCompletedBytes(device) + "\n");
@@ -1020,6 +1346,15 @@ public class MobilityPredictionSimulation {
                     .put("issued", issued).put("matched", matched).put("accounting_check", "passed");
         } catch (Exception error) {
             manifest.put("status", "FAILED").put("error", error.toString());
+            try {
+                Path statePath = output.resolve("drain-state.json");
+                if (Files.isRegularFile(statePath)) {
+                    org.json.JSONObject state = new org.json.JSONObject(Files.readString(statePath))
+                            .put("status", "FAILED").put("error", error.toString());
+                    Files.writeString(statePath, state.toString(2));
+                    manifest.put("drain_state", state);
+                }
+            } catch (Exception diagnosticError) { error.addSuppressed(diagnosticError); }
             Files.writeString(manifestPath, manifest.toString(2));
             throw error;
         }
@@ -1033,6 +1368,7 @@ public class MobilityPredictionSimulation {
     public static void main(String[] args) throws Exception {
         boolean openUi = true;
         Path scenarioPath = null;
+        Path capacityFile = null;
         int multiDevices = 0;
         ArrayList<String> positional = new ArrayList<>();
         for (String arg : args) {
@@ -1041,6 +1377,12 @@ public class MobilityPredictionSimulation {
                 if (multiDevices != 0) { throw new IllegalArgumentException("Supply --devices once"); }
                 multiDevices = Integer.parseInt(arg.substring("--devices=".length()));
                 if (multiDevices < 1 || multiDevices > 100) { throw new IllegalArgumentException("devices must be 1-100"); }
+            }
+            else if (arg.startsWith("--capacity-control=")) {
+                if (capacityFile != null || arg.length() == "--capacity-control=".length()) {
+                    throw new IllegalArgumentException("Supply one --capacity-control=<properties-file>");
+                }
+                capacityFile = Path.of(arg.substring("--capacity-control=".length()));
             }
             else if (arg.startsWith("--scenario=")) {
                 if (scenarioPath != null || arg.length() == "--scenario=".length()) {
@@ -1064,11 +1406,16 @@ public class MobilityPredictionSimulation {
         if (!Files.isRegularFile(xml)) {
             throw new IllegalArgumentException("Missing node configuration: " + xml);
         }
+        if (capacityFile != null && multiDevices == 0) {
+            throw new IllegalArgumentException("Capacity control requires --devices=<count>");
+        }
+        CapacityControlConfig capacityConfig = capacityFile == null ? null : CapacityControlConfig.load(capacityFile);
         if (multiDevices > 0) {
-            runMulti(config, xml, parent, multiDevices, openUi);
+            runMulti(config, xml, parent, multiDevices, openUi, capacityFile, capacityConfig);
             return;
         }
         if (config.isCityTopology()) { throw new IllegalArgumentException("City scenarios require --devices=<count>"); }
+        if (!config.brokerPolicy().equals("reactive")) { throw new IllegalArgumentException("Broker warmup requires --devices=<count>"); }
         Files.createDirectories(parent);
         Path output = Files.createTempDirectory(parent, "mobility-").toAbsolutePath();
         config.save(output);
@@ -1085,6 +1432,7 @@ public class MobilityPredictionSimulation {
         try (MobilityPositionBaselines positionBaselines = new MobilityPositionBaselines(output, output.getFileName().toString(), "0");
              ShadowBridge shadow = ShadowBridge.open(output, config.observationCount());
              BufferedWriter observations = Files.newBufferedWriter(output.resolve("observations.csv"));
+             BufferedWriter dataHistory = Files.newBufferedWriter(output.resolve("device_data.csv"));
              BufferedWriter predictions = Files.newBufferedWriter(output.resolve("predictions.csv"));
              BufferedWriter evaluations = Files.newBufferedWriter(output.resolve("evaluations.csv"));
              BufferedWriter loads = Files.newBufferedWriter(output.resolve("node_load.csv"));
@@ -1108,10 +1456,10 @@ public class MobilityPredictionSimulation {
                     + "offload_sent_bytes,offload_received_bytes,net_received_counter_bytes,"
                     + "assigned_to_compute_bytes,waiting_assignment_bytes,running_tasks,completed_tasks,"
                     + "incoming_offload_transfers,connected_devices,device_generated_bytes,"
-                    + "device_upload_completed_bytes_total,offload_in_flight_bytes_total,offload_event_sequence");
+                    + "device_upload_completed_bytes_total,offload_in_flight_bytes_total,offload_event_sequence,running_task_bytes,completed_task_bytes");
             ObservedDevice device = new ObservedDevice(config.movement(config.simulationLimitMillis()), deviceMachine(), START + config.durationMillis(),
-                    observations, predictions, evaluations, loads, ledger, samples, shadow, config.deviceWorkload(), demand, positionBaselines);
-            simulateWithNodeSamples(ledger, config, output, westNode, eastNode);
+                    observations, predictions, evaluations, loads, ledger, samples, shadow, config.deviceWorkload(), config.seed(), demand, positionBaselines, dataHistory);
+            simulateWithNodeSamples(ledger, config, output, null, null, westNode, eastNode);
             if (Timed.getNextFire() != -1 || device.isSubscribed() || device.pending != null
                     || device.issued != device.matched) {
                 throw new IllegalStateException("Incomplete simulation or unmatched forecasts. Results: " + output);

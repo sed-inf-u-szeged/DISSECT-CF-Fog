@@ -120,6 +120,14 @@ public abstract class ResourceSpreader {
 	 * function.
 	 */
 	protected long lastNotifTime = 0;
+
+	/**
+	 * Last native processing checkpoint, in simulation milliseconds. This read-only
+	 * accessor does not settle work or fire callbacks (unlike getTotalProcessed()).
+	 */
+	public long getLastProcessingTime() {
+		return lastNotifTime;
+	}
 	/**
 	 * Shows how much processing this spreader done in its lifetime.
 	 */

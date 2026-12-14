@@ -1,4 +1,5 @@
 'use strict';
+const {taskBytes}=require('./task-byte-results');
 
 // Shared, run-level exports: read once, never once per device. No model is run here.
 const samplingFiles = ['node_load_sampling.json', 'node_load_samples.csv'];
@@ -51,7 +52,9 @@ function readNodeLoad(read, exists, csv, runId, nodeNames) {
       && r.sample_phase === meta.sample_phase, 'sample time or phase differs');
     const k = JSON.stringify([r.node_id, r.sample_index]);
     check(!actuals.has(k), 'duplicate node sample'); actuals.set(k, r.waiting_assignment_bytes);
-    byNode.get(r.node_id).samples.push({index: r.sample_index, time_ms: r.time_ms, value: r.waiting_assignment_bytes});
+    byNode.get(r.node_id).samples.push({index: r.sample_index, time_ms: r.time_ms, value: r.waiting_assignment_bytes,
+      ...(r.running_tasks===undefined?{}:{running_tasks:Number(r.running_tasks),completed_tasks:Number(r.completed_tasks_total)}),
+      ...taskBytes(r,'assigned_to_compute_bytes','completed_tasks_total')});
   }
   for (const n of nodes) {
     n.samples.sort((a, b) => a.index - b.index);
@@ -106,14 +109,16 @@ function readNodeLoad(read, exists, csv, runId, nodeNames) {
   if (group(baselineV2Files, true)) {
     check(!hasBaseline, 'mixed legacy and new baseline exports');
     const summary=json(baselineV2Files[0]);
-    check(summary.schema_version===2 && summary.run_id===runId && JSON.stringify(summary.models)===JSON.stringify(['ARIMA','LR'])
+    check(summary.schema_version===2 && summary.run_id===runId && ['["ARIMA","LR"]','["ARIMA","LR","SeasonalNaive32"]'].includes(JSON.stringify(summary.models))
       && summary.input_points===192 && summary.output_points===64 && summary.interval_ms===60000
       && summary.default_service==='LR' && summary.backup_service==='ARIMA'
       && JSON.stringify(summary.arima_order)==='[3,0,0]', 'baseline v2 metadata differs');
     baselines=summary.models;hasBaseline=true;
+    check(!baselines.includes('SeasonalNaive32') || summary.seasonal_naive_period_samples===32,'seasonal period differs');
     const vectors=new Map();
     for(const p of table(baselineV2Files[1], ['origin_index','origin_ms','target_index','target_ms','lead_steps','predicted_bytes','inference_vector_ms'], ['model','version'])) {
       check(baselines.includes(p.model) && p.version==='online-v1' && p.origin_index>=191 && p.lead_steps<=64,'invalid baseline identity');
+      if(p.model==='SeasonalNaive32') check(close(p.predicted_bytes,actual(p.node_id,p.origin_index-31+(p.lead_steps-1)%32)),'seasonal forecast differs from past cycle');
       byNode.get(p.node_id).baseline.push(forecast(p));
       const k=JSON.stringify([p.node_id,p.model,p.origin_index]);if(!vectors.has(k))vectors.set(k,[]);vectors.get(k).push(p);
     }
@@ -132,6 +137,9 @@ function readNodeLoad(read, exists, csv, runId, nodeNames) {
         && f.first_input_index===f.origin_index-191 && f.last_input_index===f.origin_index && !attempts.has(k),'invalid baseline fit');
       attempts.add(k);
       check(typeof f.usable==='boolean' && f.usable===vectors.has(k),'fit/forecast mismatch');
+      if(f.model==='SeasonalNaive32') check(f.usable && f.status?.period_samples===32
+        && f.status?.period_source==='FIXED_SCENARIO_BASELINE'
+        && f.status?.first_used_index===f.origin_index-31 && f.status?.last_used_index===f.origin_index,'invalid seasonal provenance');
       if(f.usable) check(f.status?.converged!==false && f.raw_values.length===64
         && f.raw_values.every((v,i)=>Number.isFinite(v) && close(Math.max(0,v),vectors.get(k)[i].predicted_bytes)),'invalid baseline output');
       else failed++;
@@ -140,18 +148,21 @@ function readNodeLoad(read, exists, csv, runId, nodeNames) {
       && nodes.reduce((s,n)=>s+n.baseline.length,0)===summary.generated && evaluated.size===summary.matched
       && summary.unmatched===summary.generated-summary.matched,'baseline counts differ');
   }
-  let policy, models = [], profile;
+  let policy, models = [], profile, selectionPolicy;
   if (group(modelFiles, true)) {
     check(hasBaseline, 'model exports require baseline exports');
     const summary = json(modelFiles[0]); policy = summary.quality_policy; models = summary.models; profile = summary.profile;
-    check(summary.schema_version === (baselines ? 2 : 1) && summary.run_id === runId && summary.status === 'COMPLETE'
+    const aligned=summary.schema_version===3; selectionPolicy=summary.selection_policy;
+    check(summary.schema_version === (baselines ? 2 : 1) || (aligned && !!baselines),
+      'unsupported trained model schema: ' + JSON.stringify(summary.schema_version));
+    check(summary.run_id === runId && summary.status === 'COMPLETE'
       && summary.target === 'waiting_assignment_bytes' && summary.units === 'B' && summary.interval_ms === meta.interval_ms
       && summary.input_points === 192 && summary.output_points === 64 && summary.forecast_stride === 64
       && Array.isArray(models) && new Set(models).size === models.length && models.every(m => ['LSTM','TCN','GRU','PatchTST'].includes(m))
       && summary.resource_control === false && summary.connection_control === false && summary.offload_control === false, 'trained model metadata differs');
-    check(policy && policy.matched_targets === 64 && ['candidate','observe'].includes(profile)
+    check(policy && policy.matched_targets === 64 && ['candidate','observe','debug'].includes(profile)
       && policy.minimum_within_tolerance_percent === (profile === 'candidate' ? 80 : 0)
-      && policy.relative_tolerance === (profile === 'candidate' ? .2 : .1) && policy.absolute_tolerance_bytes === .1
+      && policy.relative_tolerance === (profile === 'observe' ? .1 : .2) && policy.absolute_tolerance_bytes === .1
       && policy.maximum_smape_percent === 200 && policy.mae_mse_rmse_limits === 'UNBOUNDED', 'unsupported quality policy');
     const versions = new Map();
     for (const v of summary.versions) {
@@ -187,7 +198,7 @@ function readNodeLoad(read, exists, csv, runId, nodeNames) {
       const n=byNode.get(v.node_id), pred=n.predictions.filter(p=>versionKey(p)===k), ev=n.evaluations.filter(p=>versionKey(p)===k);
       check(pred.length===v.forecasts && ev.length===v.matched && pred.length-ev.length===v.unmatched, 'version summary count differs');
     }
-    const eventTypes=['TRAINING','TRAINED','QUALIFIED','REJECTED','DEGRADED','PROMOTED','FALLBACK'];
+    const eventTypes=['TRAINING','TRAINED','QUALIFIED','REJECTED','DEGRADED','PROMOTED','FALLBACK',...(aligned?['DESELECTED']:[])];
     for (const line of read(modelFiles[4]).replace(/^\uFEFF/,'').split(/\r?\n/).filter(l=>l.trim())) {
       const e=JSON.parse(line), v=versions.get(versionKey(e));
       check(e.run_id===runId && e.domain==='NODE_LOAD' && v && eventTypes.includes(e.event)
@@ -197,6 +208,7 @@ function readNodeLoad(read, exists, csv, runId, nodeNames) {
     }
     const selectedKeys=new Set();
     for (const r of table(modelFiles[3], ['selection_index','selection_ms','target_index','target_ms','forecast_origin_index','lead_steps','predicted_bytes'], ['model','version'])) {
+      check(aligned || r.model!=='SeasonalNaive32','seasonal comparison cannot be selected for service');
       const p=forecastMap.get(key({...r,origin_index:r.forecast_origin_index})), k=JSON.stringify([r.node_id,r.selection_index]);
       check(!selectedKeys.has(k) && p && r.selection_ms===r.selection_index*meta.interval_ms && r.target_index===r.selection_index+1
         && r.target_ms===r.target_index*meta.interval_ms && p.origin_index<=r.selection_index && p.lead_steps===r.lead_steps
@@ -228,10 +240,15 @@ function readNodeLoad(read, exists, csv, runId, nodeNames) {
             check(n.events.slice(0,eventIndex).some(x=>x.event==='QUALIFIED' && x.model===e.model && x.version===e.version), 'promotion without qualification');
             owner=e.model+'/'+e.version;
           }
-          if (e.event==='FALLBACK') owner=baselines?'BASELINE':'Persistence';
+          if (e.event==='FALLBACK'||e.event==='DESELECTED') owner=baselines?'BASELINE':'Persistence';
         }
         check(owner===(baselines?.includes(selection.model) ? 'BASELINE' : selection.model==='Persistence' ? 'Persistence' : selection.model+'/'+selection.version), 'selection is not the eligible recorded model');
       }
+    }
+    if(aligned){
+      check(exists('node_load_selection_evidence.jsonl') && exists('node_load_training_skips.jsonl'), 'missing load selection evidence');
+      const lines=name=>read(name).replace(/^\uFEFF/,'').split(/\r?\n/).filter(x=>x.trim()).map(x=>JSON.parse(x));
+      require('./node-load-selection').auditSelection(nodes,summary,lines('node_load_selection_evidence.jsonl'),lines('node_load_training_skips.jsonl'));
     }
   }
   for (const n of nodes) {
@@ -244,6 +261,6 @@ function readNodeLoad(read, exists, csv, runId, nodeNames) {
     }
     if (hasBaseline && !baselines) check(n.baseline.length===n.samples.length && n.baseline.every((p,i)=>p.origin_index===i),'missing baseline origins');
   }
-  return {run_id:runId, interval_ms:meta.interval_ms, nodes, models, policy, profile, hasBaseline, ...(baselines?{baselines}: {})};
+  return {selectionPolicy, run_id:runId, interval_ms:meta.interval_ms, nodes, models, policy, profile, hasBaseline, ...(baselines?{baselines}: {})};
 }
 module.exports = {readNodeLoad, files};

@@ -1,0 +1,167 @@
+<section class="control-panel" aria-label="Node resource control" [attr.aria-busy]="loading">
+  <app-network-allocation *ngIf="linkedWorkspace && data?.recordingStatus !== 'NOT_RECORDED'" [runId]="runId" [nodes]="nodes" [data]="networkData"
+    [selectedId]="referenceOnly ? '' : selectedId" (citySelected)="selectNode($event)"></app-network-allocation>
+  <div class="map-column"><ng-content select="[resourceMap]"></ng-content></div>
+  <section class="decision-inspector" aria-label="Selected city and resource allocation">
+    <ng-content select="[resourceSelection]"></ng-content>
+    <div *ngIf="selectedId && !referenceOnly" class="selected-allocation">
+      <h2 id="node-control-heading">{{city(selectedId)}} · node resources</h2>
+      <p *ngIf="loading && !decision" role="status">Reading allocation at {{minutes(time)}}…</p>
+      <ng-container *ngIf="decision as d">
+        <small>Decision {{minutes(d.atMs)}} · all devices at this node</small>
+          <div class="capacity-steps" aria-label="Compute VM allocation">
+            <div><span>{{historicalTarget?'Last requested':'Requested'}}</span><b>{{d.requested}}</b></div>
+            <div><span>{{historicalTarget?'Last approved':'Approved'}}</span><b>{{d.approved}}</b></div>
+            <div><span>Allocated</span><b>{{d.actual?.capacity?.reserved ?? '—'}}</b></div>
+            <div><span>Ready VMs</span><b>{{d.actual?.capacity?.ready ?? '—'}}</b></div>
+            <div><span>Working VMs</span><b>{{d.actual?.capacity?.busy ?? '—'}}</b></div>
+          </div>
+          <div class="city-memory"><strong>{{memory(d.actual?.capacity?.memoryBytes)}}</strong> in allocated compute VMs<span *ngIf="configuredVmSizes"> · VM size {{configuredVmSizes}}</span></div>
+          <div class="allocation-note">
+          <p *ngIf="!d.applied">Execution is unconfirmed at this decision.</p>
+          <p *ngIf="d.applied && !historicalTarget && d.requested>d.approved">The recorded constraints allowed {{d.approved}} of {{d.requested}} requested VMs.</p>
+          <p *ngIf="historicalTarget">Historical plan · {{d.finished?'control finished':'releasing capacity'}}</p>
+          </div>
+      </ng-container>
+    </div>
+  </section>
+  <div *ngIf="error" class="notice warning" role="alert">{{error}} <button (click)="schedule()">Retry</button></div>
+  <ng-container *ngIf="!referenceOnly && decision as d">
+    <section class="decision-predictions decision-flow" aria-label="Forecasts used for this city's capacity decision">
+      <h3>{{city(selectedId)}} · {{historicalTarget ? 'Last capacity decision' : 'How this capacity decision was made'}} <small>{{minutes(d.atMs)}}</small></h3>
+      <div class="decision-stages">
+        <div><h4>Queue forecast</h4>
+          <strong>{{d.workload.model || forecastLabel(d.workload.status)}} {{d.workload.version}}</strong>
+          <small *ngIf="d.workload.queuedBytes!=null">{{bytes(d.workload.queuedBytes)}} queued at {{minutes(d.workload.targetMs)}} · diamond on the chart</small>
+          <small>Observed before decision · {{bytes(d.before.queuedBytes)}} queued</small>
+        </div>
+        <div><h4>Expected connections</h4><strong>{{mobilitySources}}</strong>
+          <small *ngIf="!coverageUnavailable && !d.samplingEnded">{{d.mobility.expectedConnectionArrivals}} expected arrivals · {{d.mobility.counts.UNCERTAIN}} uncertain positions</small>
+          <small *ngIf="coverageUnavailable">Direct device coverage does not apply to this node.</small>
+        </div>
+        <div><h4>VM request and approval</h4><strong>{{d.requested}} requested · {{d.approved}} approved</strong>
+          <small *ngIf="d.estimable && d.workRequested!=null">Queue and running work · {{d.workRequested}} VMs before connection and timing adjustments</small>
+          <small *ngIf="!d.estimable">Queue-based target unavailable</small>
+          <small *ngIf="d.requested>d.approved">{{allocationLimit(d.allocationReasons)}}</small>
+        </div>
+        <div><h4>Recorded result</h4>
+          <ng-container *ngIf="d.actual as actual;else noExecution">
+            <strong>{{actual.capacity.ready}} ready · {{actual.capacity.busy}} working</strong>
+            <small *ngIf="d.previousDecision as prior">At {{minutes(prior.atMs)}} · {{prior.requested}} requested, {{prior.approved}} approved, {{prior.ready}} ready</small>
+          </ng-container>
+          <ng-template #noExecution><small>Execution unconfirmed</small></ng-template>
+        </div>
+      </div>
+      <details><summary>Why this capacity target?</summary>
+        <div class="decision-reasons" tabindex="0" role="region" aria-label="Recorded decision explanation">
+        <p>{{reason}}</p>
+        <div *ngIf="d.mobility.expectedConnectionArrivals>0" class="arrival-inputs"><small *ngFor="let entry of arrivalForecasts">Device {{entry.deviceId}} expected to connect · {{entry.forecast.model || forecastLabel(entry.forecast.status)}} {{entry.forecast.version}} · target {{minutes(entry.forecast.targetMs)}}</small></div>
+        <ng-container *ngIf="d.candidates?.length">
+          <p *ngIf="d.estimable">The controller takes the smallest candidate that meets the clearance goal for the observed and available forecast queues. If all exceed the goal, it uses the best recorded clearance time. Expected connections can raise the request or protect existing capacity.</p>
+          <table><caption>Estimated queue-clearance time · goal {{minutes(data?.config?.clearanceTargetMs)}}</caption>
+            <thead><tr><th>Candidate VMs</th><th>Observed queue</th><th>Forecast queue</th></tr></thead>
+            <tbody><tr *ngFor="let row of d.candidates"><td>{{row.capacity}}</td><td>{{clearanceTime(row.current)}}</td><td>{{clearanceTime(row.forecast)}}</td></tr></tbody>
+          </table>
+        </ng-container>
+        <p *ngIf="d.allocationReasons.length">Allocation reasons · {{d.allocationReasons.join(', ')}}</p>
+        </div>
+      </details>
+    </section>
+  </ng-container>
+  <div class="resource-analysis" [class.reference-view]="referenceOnly">
+    <section *ngIf="canShowCharts" class="linked-forecast" data-forecast-section aria-label="Forecast used by node control">
+      <div class="chart-main">
+        <h3>{{referenceOnly ? 'Last connected city · observed and predicted queue' : 'Observed and predicted queue'}} <strong>{{city(selectedId)}} · {{chartDecision?.workload?.model || (chartDecision ? forecastLabel(chartDecision.workload.status) : 'Awaiting decision')}} {{chartDecision?.workload?.version}}</strong></h3>
+        <div class="forecast-tools">
+          <label for="control-history">History</label>
+          <select id="control-history" [(ngModel)]="historyMinutes" (ngModelChange)="schedule()"><option [ngValue]="192">192 min · prediction view</option><option [ngValue]="30">Last 30 min</option><option [ngValue]="120">Last 2 hours</option><option [ngValue]="0">Whole history</option></select>
+          <button type="button" class="enlarge" (click)="wideForecast=!wideForecast" [attr.aria-expanded]="wideForecast">{{wideForecast?'Standard chart':'Expand chart'}}</button>
+        </div>
+        <app-control-history-chart [compact]="!wideForecast" [points]="chartPoints" [time]="chartTime" [historyMs]="historyMinutes*60000"
+          [decision]="chartDecision" [forecastCurve]="curve" [queueNode]="loadNode" [sampleInterval]="nodeLoad?.interval_ms || 60000" kind="queue"></app-control-history-chart>
+        <p *ngIf="chartDecision as d" class="forecast-caption"><ng-container *ngIf="d.workload.model && d.workload.targetMs!==null;else forecastState">Decision {{minutes(d.atMs)}} · control target {{minutes(d.workload.targetMs)}} · {{bytes(d.workload.queuedBytes)}} queued</ng-container><ng-template #forecastState>{{forecastLabel(d.workload.status)}}</ng-template></p>
+        <p *ngIf="curve.points.length===1" class="forecast-caption">{{curve.note}}</p>
+      </div>
+      <div *ngIf="canReviewForecastDecision" class="decision-navigation">
+        <button type="button" (click)="reviewForecastDecision()">View last decision with both forecasts</button>
+        <span>{{minutes(data?.lastForecastDecisionMs)}} · both forecasts recorded at this decision.</span>
+      </div>
+      <p *ngIf="decision?.samplingEnded && data?.lastForecastDecisionMs==null" class="muted">No confirmed decision with both forecast types is recorded up to this replay time.</p>
+      <details *ngIf="decision as d" class="forecast-evidence"><summary>Forecast and selection details</summary><dl><dt>Model</dt><dd>{{d.workload.model || forecastLabel(d.workload.status)}} {{d.workload.version}}</dd><dt>Issued</dt><dd>{{minutes(d.workload.originMs)}}</dd><dt>Selected</dt><dd>{{minutes(d.workload.selectedAtMs)}}</dd><dt>Target</dt><dd>{{minutes(d.workload.targetMs)}}</dd><dt>Forecast</dt><dd>{{bytes(d.workload.queuedBytes)}}</dd></dl><p>{{d.workload.model ? (d.workload.current?'Forecast target is ahead of replay.':'Recorded forecast target has been reached.') : forecastLabel(d.workload.status)}}</p><p *ngIf="curve.note">{{curve.note}}</p><p *ngIf="d.workload.selectionReason">Selection: {{d.workload.selectionReason}}</p><p>Future queued data is not the amount of new data entering the city.</p></details>
+    </section>
+    <aside *ngIf="canShowCharts && !referenceOnly" class="progress-board" aria-label="Selected city work at replay time">
+      <app-vm-execution [execution]="decision?.execution" [replayTime]="detailTime" [compact]="true"></app-vm-execution>
+      <section *ngIf="stages.length" class="model-preparation" aria-label="Workload model preparation">
+        <h3>Workload model preparation</h3>
+        <div *ngFor="let stage of stages; trackBy: stageKey" class="model-stage">
+          <strong>{{stage.model}} · {{stage.progress.title}} {{stage.progress.version}}</strong>
+          <ng-container *ngIf="stage.progress.phase!=='training' && stage.progress.value!==null;else training">
+            <span>{{stage.progress.value}} / {{stage.progress.total}} {{stage.progress.phase==='evaluating'?'evaluated targets':'observed samples'}}</span>
+            <progress [max]="stage.progress.total" [value]="stage.progress.value!" [attr.aria-label]="stage.model+' '+stage.progress.title"></progress>
+          </ng-container>
+          <ng-template #training><small>{{stage.progress.detail}}</small><progress *ngIf="stage.progress.value===null" [attr.aria-label]="stage.model+' training in progress'"></progress><small>{{stage.progress.hint}}</small></ng-template>
+        </div>
+      </section>
+    </aside>
+    <section *ngIf="canShowCharts" class="linked-charts" aria-label="VM capacity history">
+      <h3>Capacity response <strong *ngIf="referenceOnly">· {{city(selectedId)}} (last connected city)</strong></h3>
+      <div class="forecast-tools capacity-tools">
+        <span>{{capacitySummary}}</span>
+        <button type="button" class="enlarge" (click)="capacityHistoryVisible=!capacityHistoryVisible" [attr.aria-expanded]="capacityHistoryVisible">{{capacityHistoryVisible?'Hide capacity chart':'Show capacity chart'}}</button>
+      </div>
+      <ng-container *ngIf="capacityHistoryVisible">
+        <app-control-history-chart [compact]="true" [points]="chartPoints" [time]="chartTime" [historyMs]="historyMinutes*60000" [decision]="chartDecision" kind="capacity"></app-control-history-chart>
+        <p>VM counts at recorded control steps · requested, approved and ready.</p>
+      </ng-container>
+      <p *ngIf="chartTruncated">Showing the latest 3,000 control samples in this window.</p>
+      <p *ngIf="observation && !observation.capacity.brokerReady && !decision?.finished" class="warning">Broker not ready at this observation.</p>
+      <p *ngIf="data && !data.series?.length" class="notice">No confirmed execution samples in this time range.</p>
+    </section>
+  </div>
+  <ng-container *ngIf="data as result">
+    <div *ngIf="result.recordingStatus === 'NOT_RECORDED'" class="empty">No resource-control recording for this run. Mobility and workload comparisons remain available. A new simulation with predictive capacity enabled is needed to record control decisions.</div>
+    <div *ngIf="result.recordingStatus === 'NODE_NOT_RECORDED'" class="empty">This node is not included in the saved resource-control recording.</div>
+    <ng-container *ngIf="!referenceOnly && (result.recordingStatus === 'COMPLETE' || result.recordingStatus === 'INCOMPLETE')">
+      <p *ngIf="result.recordingStatus === 'INCOMPLETE'" class="notice warning">Incomplete recording: only validated records are shown. Completion is not confirmed.</p>
+      <p *ngIf="selectedId && !decision" class="empty">No control decision had been recorded by {{minutes(detailTime)}}.</p>
+      <ng-container *ngIf="decision as d">
+        <details class="evidence"><summary>Decision, device coverage and VM details</summary>
+        <div class="decision-bar"><div><strong>{{d.applied ? (d.finished ? 'Control finished · final recorded state' : releasing ? 'Control ending · resource release' : 'Latest recorded decision') : 'Execution unconfirmed'}}</strong><p>{{reason}}</p></div><span>{{minutes(d.atMs)}}</span></div>
+        <div class="inputs"><div><span>Mobility · actual controller input</span><strong>{{mobilitySources}}</strong><small>{{d.mobility.targetFromMs===null ? 'No forecast target' : 'Target '+minutes(d.mobility.targetFromMs)+'–'+minutes(d.mobility.targetToMs)}}</small></div><div><span>Workload · actual controller input</span><strong>{{d.workload.model || forecastLabel(d.workload.status)}} {{d.workload.version}}</strong><small>Target {{minutes(d.workload.targetMs)}}<ng-container *ngIf="d.workload.selectionReason==='PREFERRED_NOT_QUALIFIED_OR_UNAVAILABLE'"> · fallback for {{d.workload.preference}}</ng-container></small></div></div>
+        <p *ngIf="d.atMs < detailTime" class="muted">Snapshot {{minutes(d.atMs)}} · {{minutes(detailTime-d.atMs)}} before replay. Values are not extrapolated. {{d.samplingEnded ? 'Prediction sampling has ended.' : ''}}</p>
+        <p *ngIf="d.error" class="notice warning">Recorded error: {{d.error}}. A plan alone does not confirm execution.</p>
+        <div class="overview" *ngIf="observation as o">
+          <div><span>Observed queue</span><strong>{{bytes(o.queuedBytes)}}</strong><small>{{d.applied ? 'After control step' : 'Before unconfirmed execution'}}</small></div>
+          <div><span>Predicted queue</span><strong>{{d.workload.queuedBytes===null?'Unavailable':bytes(d.workload.queuedBytes)}}</strong><small>{{forecastLabel(d.workload.status)}}</small></div>
+          <div><span>Ready capacity</span><strong>{{o.capacity.ready}} <small>VMs</small></strong><small>{{o.capacity.busy}} busy · {{o.capacity.draining}} draining · {{o.capacity.notReady}} not ready</small></div>
+          <div><span>{{historicalTarget ? 'Last approved target · historical' : 'Approved target'}}</span><strong>{{d.approved}} <small>VMs</small></strong><small>Requested {{d.requested}} · limit {{result.config?.maxInstances}}</small></div>
+        </div>
+        <article class="movement-strip"><div><h3>Mobility · expected coverage changes</h3><p>Counts describe predicted positions, not confirmed handovers or incoming bytes.</p></div>
+          <p *ngIf="coverageUnavailable">Direct device coverage does not apply to this node.</p>
+          <p *ngIf="!coverageUnavailable && (!d.mobility.total || d.mobility.counts.UNCERTAIN===d.mobility.total)">Coverage change is unknown · {{d.mobility.total}} device inputs.</p>
+          <div *ngIf="!coverageUnavailable && d.mobility.total && d.mobility.counts.UNCERTAIN<d.mobility.total" class="counts"><span>Entering <b>{{d.mobility.counts.ENTER}}</b></span><span>Staying <b>{{d.mobility.counts.STAY}}</b></span><span>Leaving <b>{{d.mobility.counts.LEAVE}}</b></span><span>Outside <b>{{d.mobility.counts.OUTSIDE}}</b></span><span>Uncertain <b>{{d.mobility.counts.UNCERTAIN}}</b></span></div>
+          <span class="muted">{{d.mobility.expectedConnectionArrivals}} expected connection arrivals used for control</span>
+        </article>
+          <app-vm-execution [execution]="d.execution" [replayTime]="detailTime"></app-vm-execution>
+        </details>
+        <details class="evidence"><summary>Model and capacity changes · {{result.changes?.length || 0}} recorded changes in this range</summary>
+          <p class="muted">Select a time to inspect that exact decision. Scroll inside the table for all {{result.changes?.length || 0}} rows; identical consecutive states are grouped.</p>
+          <div class="table-scroll history" tabindex="0" role="region" aria-label="Recorded model and capacity changes, scroll to view all rows"><table><thead><tr><th>Time</th><th>Mobility input</th><th>Workload input</th><th>Requested / approved / ready</th><th>Execution / reason</th></tr></thead><tbody><tr *ngFor="let c of result.changes; trackBy: changeKey" [class.selected]="c.decisionId===d.decisionId"><td><button (click)="seekTime.emit(c.atMs)">{{minutes(c.atMs)}}</button></td><td>{{c.mobilityModel}}</td><td>{{c.workloadModel}}</td><td>{{c.requested}} / {{c.approved}} / {{c.ready}}</td><td>{{actionSummary(c.actions)}}<details *ngIf="c.reasons.length"><summary>Recorded reasons</summary>{{c.reasons.join(', ')}}</details></td></tr></tbody></table></div>
+          <p *ngIf="result.changesTruncated" class="muted">Latest 100 changes shown. Choose a narrower time range to inspect earlier events.</p>
+          <p *ngIf="!result.changes?.length" class="muted">No changes recorded in this time range.</p>
+        </details>
+        <details class="evidence"><summary>Decision evidence and model inputs</summary><p>Decision {{d.decisionId}} · {{d.applied?'execution recorded':'execution unconfirmed'}}</p><p>Demand reasons: {{d.demandReasons.join(', ') || 'None recorded'}}<br>Allocation reasons: {{d.allocationReasons.join(', ') || 'None recorded'}}</p><p>Queue-clearance goal {{minutes(result.config?.clearanceTargetMs)}} · control horizon up to {{minutes(result.config?.horizonMs)}}.</p>
+          <div class="table-scroll"><table><thead><tr><th>Device</th><th>Coverage</th><th>Actual model / version</th><th>Forecast target</th><th>Connection arrival</th></tr></thead><tbody><tr *ngFor="let row of d.mobility.rows"><td>{{row.deviceId}}</td><td>{{row.geometry}}</td><td>{{row.forecast.model || forecastLabel(row.forecast.status)}} {{row.forecast.version}}<small *ngIf="row.forecast.derivation">Control extrapolation from target {{minutes(row.forecast.sourceTargetMs)}}</small></td><td>{{minutes(row.forecast.targetMs)}}</td><td>{{row.connectionArrival?'Expected':row.connectionStatus}}</td></tr></tbody></table></div><p *ngIf="d.mobility.rowsTruncated">First 200 device details shown; counts include all recorded device inputs.</p>
+        </details>
+      </ng-container>
+      <details class="network" [open]="overviewOpen" (toggle)="overviewOpen=$any($event.target).open">
+        <summary>All nodes · {{result.overview?.length || 0}} recorded at this decision</summary>
+        <p *ngIf="result.budget as b" class="muted">Allocated compute VMs · {{percent(b.processingUsed,b.processingLimit)}} of compute budget · {{memory(b.memoryUsedBytes)}} of {{memory(b.memoryLimitBytes)}} shared memory.</p>
+        <div class="table-scroll"><table><caption>Executed state at the recorded decision boundary</caption><thead><tr><th>Node</th><th>Queued</th><th>Forecast queue</th><th>Expected arrivals</th><th class="count">Requested</th><th class="count">Approved</th><th class="count">Ready</th><th>Workload input</th></tr></thead><tbody>
+          <tr *ngFor="let n of result.overview" [class.selected]="n.nodeId===selectedId"><td><button (click)="selectNode(n.nodeId)" [attr.aria-pressed]="n.nodeId===selectedId">{{city(n.nodeId)}}</button></td><td>{{bytes(n.observation?.queuedBytes)}}</td><td>{{bytes(n.workload.queuedBytes)}}</td><td>{{n.expectedArrivals}}</td><td class="count">{{n.requested}}</td><td class="count">{{n.approved}}</td><td class="count">{{n.observation?.capacity?.ready ?? '—'}}</td><td>{{n.workload.model || forecastLabel(n.workload.status)}} {{n.workload.version}}<span *ngIf="!n.applied"> · execution unconfirmed</span></td></tr>
+        </tbody></table></div>
+        <p *ngIf="!result.overview?.length" class="muted">No control decision is available at this replay time.</p>
+      </details>
+    </ng-container>
+  </ng-container>
+</section>

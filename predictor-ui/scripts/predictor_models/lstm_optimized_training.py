@@ -48,6 +48,27 @@ def select_target_frames(frames, target_column=None):
     return selected, selected_columns
 
 
+def verify_serving_export(fitted_core, restored, sample, mean, std, output_size):
+    """Rebuild the reference from training statistics using serving-precision operations."""
+    centered = tf.keras.layers.Rescaling(scale=1.0, offset=-mean)(sample)
+    normalized = tf.keras.layers.Rescaling(scale=1.0 / std)(centered)
+    forecast = fitted_core(normalized, training=False)
+    raw_bytes = tf.keras.layers.Rescaling(scale=std, offset=mean)(forecast)
+    expected = np.asarray(tf.keras.layers.ReLU()(raw_bytes), dtype=np.float64)
+    actual = np.asarray(restored(sample, training=False), dtype=np.float64)
+    shape = (len(sample), output_size)
+    for label, values in (("Reference", expected), ("Restored", actual)):
+        if values.shape != shape:
+            raise ValueError(f"{label} forecast shape {values.shape} differs from {shape}.")
+        if not np.isfinite(values).all() or (values < 0).any():
+            raise ValueError(f"{label} forecast contains non-finite or negative queue bytes.")
+    np.testing.assert_allclose(
+        actual, expected, atol=0.1, rtol=1e-5, equal_nan=False,
+        err_msg="Restored forecast differs from the fitted raw-input serving model.",
+    )
+    return float(np.max(np.abs(actual - expected)))
+
+
 def run(settings, helpers):
     load_paths, load_frames, prepare, make_data, get_model, save_model, register = helpers
 
@@ -130,19 +151,8 @@ def run(settings, helpers):
     # Verify the file actually consumed by the predictor.
     loaded = tf.keras.models.load_model(model_path, compile=False)
     sample = x_raw[:min(8, len(x_raw))]
-    normalized = (
-        (sample.astype(np.float64) - mean) / std
-    ).astype(np.float32)
-    expected = np.maximum(
-        model.predict(normalized, verbose=0).astype(np.float64)
-        * std + mean,
-        0.0,
-    )
-    actual = loaded.predict(sample, verbose=0)
-    if not np.isfinite(actual).all():
-        raise ValueError("Saved model returned non-finite predictions.")
-    np.testing.assert_allclose(
-        actual, expected, atol=0.1, rtol=1e-5
+    parity_error = verify_serving_export(
+        model, loaded, sample, mean, std, output_size
     )
 
     report = {
@@ -158,9 +168,8 @@ def run(settings, helpers):
         "epochs": int(settings["epochs"]),
         "training_seed": 42,
         "checkpoint_rule": "final epoch; no validation-based selection",
-        "parity_max_abs_error": float(
-            np.max(np.abs(actual - expected))
-        ),
+        "parity_reference": "fitted model with raw-input serving transforms",
+        "parity_max_abs_error": parity_error,
         "training_loss": [
             float(value) for value in history.history["loss"]
         ],

@@ -44,6 +44,8 @@ export class ScenarioComponent implements OnInit, OnDestroy {
 
   mobilityRun?: MobilityRun;
   openingMobility = false;
+  resultLoadingText = '';
+  private resultProgressSubscription?: Subscription;
   mobilityControlsOpen = false;
   mobilityJobActive = false;
   @ViewChild(MobilityLauncherComponent) mobilityLauncher?:MobilityLauncherComponent;
@@ -77,9 +79,15 @@ export class ScenarioComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     if (this.electron.hasApi()) {
+      this.resultProgressSubscription = this.electron.mobilityResultProgress$?.subscribe(state => {
+        this.resultLoadingText = state.active ? (state.stage ?? 'Opening saved results') +
+          (state.total ? ` · ${state.current} / ${state.total}` : '') : '';
+        if (state.error) this.statusText = 'Could not open saved results: ' + state.error;
+        this.changeDetectorRef.detectChanges();
+      });
       this.mobilitySubscription = this.electron.mobilityUpdates$?.subscribe(run => {
         this.mobilityRun = run;
-        // Keep live historical browsing in place when validation finishes.
+        // Validated results replace the progress view once the job has completed.
         if(!this.mobilityJobActive) this.mobilityControlsOpen = false;
         this.statusText = 'Mobility run complete · ' + (run.learning ? 'model lifecycle replay · ' : 'baseline replay · ') + run.label;
         this.changeDetectorRef.detectChanges();
@@ -93,6 +101,7 @@ export class ScenarioComponent implements OnInit, OnDestroy {
       );
       this.jobSubscription = this.electron.mobilityJobUpdates$.subscribe(state => {
         this.mobilityJobActive = state.active;
+        if(state.stage==='COMPLETE' && this.mobilityRun) this.mobilityControlsOpen=false;
         if (state.active && state.stage !== 'LOADING') this.mobilityControlsOpen = true;
         if (state.active) this.statusText = 'Mobility · ' + state.stage.toLowerCase();
       });
@@ -108,6 +117,7 @@ export class ScenarioComponent implements OnInit, OnDestroy {
     this.mobilitySubscription?.unsubscribe();
     this.errorSubscription?.unsubscribe();
     this.jobSubscription?.unsubscribe();
+    this.resultProgressSubscription?.unsubscribe();
     if (this.statusTimer !== undefined) {
       clearTimeout(this.statusTimer);
     }
@@ -122,7 +132,7 @@ export class ScenarioComponent implements OnInit, OnDestroy {
   }
 
   configureMobility():void {
-    if(this.mobilityJobActive) return;
+    if(this.mobilityJobActive || this.resultLoadingText || this.openingMobility) return;
     this.mobilityLauncher?.configureNewRun();this.mobilityControlsOpen=true;
   }
 

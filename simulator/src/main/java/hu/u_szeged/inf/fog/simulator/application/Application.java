@@ -18,6 +18,8 @@ import hu.u_szeged.inf.fog.simulator.provider.Instance;
 import hu.u_szeged.inf.fog.simulator.util.SimLogger;
 import hu.u_szeged.inf.fog.simulator.util.TimelineVisualiser.TimelineEntry;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * This class is an abstract representation of an IoT application. It receives data
@@ -31,6 +33,18 @@ import java.util.ArrayList;
  * - represented by a VM - is already running.
  */
 public class Application extends Timed {
+
+    // Set only by the explicit S07b controlled-run owner; null preserves native behavior.
+    CapacityLifecycleExecutor capacityControl;
+
+    private final BrokerReservationBook brokerReservations = new BrokerReservationBook();
+
+    /** Keep broker readiness until a bounded deadline, without adding a connected device. */
+    public void reserveBroker(String owner, long until) {
+        brokerReservations.reserve(owner, Timed.getFireCount(), until);
+    }
+
+    public void releaseBroker(String owner) { brokerReservations.release(owner); }
 
     /**
      * A list containing references to all applications.
@@ -208,7 +222,8 @@ public class Application extends Timed {
      */
     AppVm vmSearch() {
         for (AppVm appVm : this.utilisedVms) {
-            if (!appVm.isWorking && appVm.vm.getState().equals(VirtualMachine.State.RUNNING)) {
+            if (!appVm.isWorking && appVm.vm.getState().equals(VirtualMachine.State.RUNNING)
+                    && (capacityControl == null || capacityControl.canDispatch(this, appVm))) {
                 return appVm;
             }
         }
@@ -221,6 +236,7 @@ public class Application extends Timed {
      * @return {@code true} if a new VM is successfully created/turned on, {@code false} otherwise
      */
     private boolean createVm() {
+        if (capacityControl != null) { return false; }
         try {
             if (this.turnOnVm() == false) {
                 for (PhysicalMachine pm : this.computingAppliance.iaas.machines) {
@@ -249,6 +265,7 @@ public class Application extends Timed {
      * @return {@code true} if a VM is successfully turned on, {@code false} otherwise
      */
     private boolean turnOnVm() {
+        if (capacityControl != null) { return false; }
         for (AppVm appVm : this.utilisedVms) {
             if (appVm.vm.getState().equals(VirtualMachine.State.SHUTDOWN)
                     && appVm.pm.isCurrentlyHostableRequest(this.instance.arc)) {
@@ -286,6 +303,7 @@ public class Application extends Timed {
      * Turns off any VM that is currently in the RUNNING state and not working.
      */
     private void turnOffVm() {
+        if (capacityControl != null) { return; }
         for (AppVm appVm : this.utilisedVms) {
             if (appVm.vm.getState().equals(VirtualMachine.State.RUNNING) && appVm.isWorking == false) {
                 try {
@@ -356,46 +374,19 @@ public class Application extends Timed {
                     break;
                 }
 
-                final double noi = allocatedData == this.tasksize ? this.instructions
-                        : (this.instructions * allocatedData / this.tasksize);
-                alreadyProcessedData += allocatedData;
-                this.processedData += allocatedData;
-                Application.totalProcessedSize += allocatedData;
-                appVm.isWorking = true;
-                this.taskInProgress++;
-                try {
-                    appVm.vm.newComputeTask(noi, ResourceConsumption.unlimitedProcessing,
-                            new ConsumptionEventAdapter() {
-                                final long taskStartTime = Timed.getFireCount();
-                                final long allocatedDataTemp = allocatedData;
-                                final double noiTemp = noi;
-
-                                @Override
-                                public void conComplete() {
-                                    saveStorageObject(allocatedData);
-                                    appVm.isWorking = false;
-                                    appVm.taskCounter++;
-                                    taskInProgress--;
-                                    Application.lastAction = Timed.getFireCount();
-                                    timelineEntries.add(new TimelineEntry(taskStartTime, Timed.getFireCount(),
-                                            Integer.toString(appVm.id)));
-                                    SimLogger.logRun(name + " VM-" + appVm.id + " started at: " + taskStartTime
-                                            + " finished at: " + Timed.getFireCount() + " bytes: " + allocatedDataTemp
-                                            + " took: " + (Timed.getFireCount() - taskStartTime) + " instructions: "
-                                            + noiTemp);
-                                }
-                            });
-                } catch (NetworkException e) {
-                    e.printStackTrace();
+                if (!new TaskExecution(appVm, allocatedData).submit()) {
+                    // Rejected work stays queued; retry only on a later native tick.
+                    break;
                 }
-
+                alreadyProcessedData += allocatedData;
             }
         }
         this.countVmRunningTime();
         this.turnOffVm();
 
         if (this.incomingData == 0 && this.taskInProgress == 0 && this.processedData == this.receivedData
-                && this.checkDeviceState()) {
+                && this.checkDeviceState() && !brokerReservations.hasLiveReservations(Timed.getFireCount())
+                && (capacityControl == null || capacityControl.mayStop(this))) {
             unsubscribe();
             ComputingAppliance.stopEnergyMetering();
             try {
@@ -413,6 +404,97 @@ public class Application extends Timed {
             } catch (StateChangeException e) {
                 e.printStackTrace();
             }
+        }
+    }
+
+    /** Tracks native compute lifetime; does not choose a VM, capacity target or destination. */
+    private final class TaskExecution extends ConsumptionEventAdapter {
+        private final AppVm appVm;
+        private final long bytes;
+        private final double work;
+        private final long startedAt = Timed.getFireCount();
+        private boolean ended;
+        private boolean completed;
+
+        private TaskExecution(AppVm appVm, long bytes) {
+            this.appVm = appVm;
+            this.bytes = bytes;
+            work = MobilityTaskMetrics.computeWorkForInput(Application.this, bytes);
+        }
+
+        private boolean submit() {
+            // VM.newComputeTask can throw while setting up its background network,
+            // AFTER registering CPU work. Remember identities so that such a task is
+            // retained, rather than requeuing its bytes while it is still executing.
+            Set<ResourceConsumption> previous = tasksOnVm();
+            processedData += bytes;
+            Application.totalProcessedSize += bytes;
+            taskInProgress++;
+            appVm.isWorking = true;
+            appVm.runningTaskBytes = bytes;
+            appVm.runningTaskStartedAtMs = startedAt;
+            appVm.runningTaskInitialWork = work;
+            ResourceConsumption task;
+            try {
+                task = appVm.vm.newComputeTask(work, ResourceConsumption.unlimitedProcessing, this);
+            } catch (NetworkException error) {
+                error.printStackTrace(); // Preserve the native network failure report.
+                Set<ResourceConsumption> added = tasksOnVm();
+                added.removeAll(previous);
+                if (added.size() > 1) {
+                    throw new IllegalStateException("Ambiguous task registration after network failure", error);
+                }
+                task = added.isEmpty() ? null : added.iterator().next();
+            }
+            // Zero-work tasks can finish synchronously inside newComputeTask.
+            if (ended) { return completed; }
+            if (task == null) {
+                release(false);
+                return false;
+            }
+            appVm.runningTask = task;
+            return true;
+        }
+
+        private Set<ResourceConsumption> tasksOnVm() {
+            Set<ResourceConsumption> tasks = new HashSet<>(appVm.vm.underProcessing);
+            tasks.addAll(appVm.vm.toBeAdded);
+            tasks.addAll(appVm.vm.toBeRemoved);
+            return tasks;
+        }
+
+        private void release(boolean success) {
+            if (ended) { return; }
+            ended = true;
+            completed = success;
+            appVm.runningTask = null;
+            appVm.runningTaskBytes = 0;
+            appVm.isWorking = false;
+            taskInProgress--;
+            if (!success) {
+                // Cancellation/rejection is not completion. The full input is retried.
+                processedData -= bytes;
+                Application.totalProcessedSize -= bytes;
+            }
+        }
+
+        @Override public void conCancelled(ResourceConsumption task) {
+            super.conCancelled(task);
+            release(false);
+        }
+
+        @Override public void conComplete() {
+            if (ended) { return; }
+            super.conComplete();
+            saveStorageObject(bytes);
+            release(true);
+            appVm.taskCounter++;
+            appVm.completedTaskBytes += bytes;
+            Application.lastAction = Timed.getFireCount();
+            timelineEntries.add(new TimelineEntry(startedAt, Timed.getFireCount(), Integer.toString(appVm.id)));
+            SimLogger.logRun(name + " VM-" + appVm.id + " started at: " + startedAt
+                    + " finished at: " + Timed.getFireCount() + " bytes: " + bytes
+                    + " took: " + (Timed.getFireCount() - startedAt) + " instructions: " + work);
         }
     }
 }

@@ -37,7 +37,7 @@ async function main() {
             if(mode==='node')map.showNode();else map.showDevice();
             const camera={...map.camera};map.ngOnChanges({time:{}});assert.deepEqual(map.camera,camera,'same replay state must have the same detail framing');
             if(mode!=='node' && map.device)assert.ok(map.onScreen(map.currentPoint),'selected observation remains visible');
-            for(const text of [...map.renderedDevices.map(d=>d.path),...map.renderedNodes.map(n=>n.outline)])assert.ok(!/NaN|Infinity|undefined/.test(text));
+            for(const text of [...map.paths.flatMap(trail=>trail.pieces.map(piece=>piece.d)),...map.renderedNodes.map(n=>n.outline)])assert.ok(!/NaN|Infinity|undefined/.test(text));
             for(const n of c.orderedNodes){c.selectNode(n.name);assert.equal(c.frame.time_ms,now);assert.equal(c.deviceId,device.id);assert.equal(c.selectedNodeId,n.name);}
 
             assert.ok(c.errorRows.every(r=>r.target_ms<=now));

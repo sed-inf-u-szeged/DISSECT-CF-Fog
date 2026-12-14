@@ -1,7 +1,9 @@
 """Causal mobility candidates. Shadow comparison; never changes serving ownership."""
 import csv
+from contextlib import nullcontext
 import importlib.metadata
 import json
+import os
 import time
 from pathlib import Path
 
@@ -10,9 +12,11 @@ from build_mobility_windows import read_json, require, sha256, write_json
 from mobility_learning import fit_scaler, transform_x, displacement_to_gps, position_errors
 from mobility_online_buffer import REFERENCE
 from mobility_online_lstm import training_data, version_name
+from mobility_training_runtime import fresh_training_model
+from mobility_neural_models import make_gru, make_patchtst, ARCHITECTURES
 
-METHODS = ('IMM/Kalman', 'XGBoost', 'TCN')
-SLUGS = {'IMM/Kalman': 'imm-kalman', 'XGBoost': 'xgboost', 'TCN': 'tcn'}
+METHODS = ('IMM/Kalman', 'XGBoost', 'TCN', 'GRU', 'PatchTST')
+SLUGS = {'IMM/Kalman': 'imm-kalman', 'XGBoost': 'xgboost', 'TCN': 'tcn', 'GRU': 'gru', 'PatchTST': 'patchtst'}
 IDENTITY = ['run_id', 'device_id', 'model', 'model_version', 'origin_ms', 'target_ms', 'origin_node']
 PRED_FIELDS = IDENTITY + ['predicted_latitude_deg', 'predicted_longitude_deg', 'predict_wall_ms']
 EVAL_FIELDS = PRED_FIELDS + ['evaluated_at_sim_ms', 'actual_latitude_deg', 'actual_longitude_deg', 'position_error_m']
@@ -136,59 +140,63 @@ class Candidate:
         write_json(directory / 'training.json', meta)
         scaler = None
         try:
-            if method == 'IMM/Kalman':
-                model = dict(IMM_CONFIG)
-                meta.update(training='FIXED_PARAMETERS_NO_FIT', architecture=IMM_CONFIG['modes'])
-                meta['versions']['filterpy'] = importlib.metadata.version('filterpy')
-                write_json(directory / 'model.json', model)
-            else:
-                scaler = fit_scaler(data)
-                x = transform_x(data['x'], scaler)
-                y = (data['y'] / scaler['y_scale_m']).astype(np.float32)
-                write_json(directory / 'preprocessing.json', scaler)
-                if method == 'XGBoost':
-                    import xgboost as xgb
-                    settings = dict(max_depth=3, eta=0.05, subsample=1.0,
-                                    colsample_bytree=1.0, objective='reg:squarederror', tree_method='hist',
-                                    nthread=1, seed=42, device='cpu', verbosity=0)
-                    model = []
-                    for axis in range(2):
-                        regressor = xgb.train(settings, xgb.DMatrix(x.reshape(len(x), -1), label=y[:, axis], nthread=1),
-                                              num_boost_round=100)
-                        regressor.save_model(directory / ('axis-%d.json' % axis))
-                        model.append(regressor)
-                    meta.update(architecture='Two independent 48-feature boosted-tree regressors',
-                                hyperparameters=dict(settings, num_boost_round=100))
-                    meta['versions']['xgboost'] = xgb.__version__
+            factories = {'TCN': make_tcn, 'GRU': make_gru, 'PatchTST': make_patchtst}
+            context = fresh_training_model(tf, method, factories[method]) if method in factories else nullcontext(None)
+            with context as trainer:
+                if method == 'IMM/Kalman':
+                    model = dict(IMM_CONFIG)
+                    meta.update(training='FIXED_PARAMETERS_NO_FIT', architecture=IMM_CONFIG['modes'])
+                    meta['versions']['filterpy'] = importlib.metadata.version('filterpy')
+                    write_json(directory / 'model.json', model)
                 else:
-                    require(method == 'TCN', 'Unknown model')
-                    tf.keras.utils.set_random_seed(42)
-                    model = make_tcn(tf)
-                    meta.update(architecture='TCN16: 3 residual blocks, two causal k3 convolutions each, dilation 1/2/4, last step, Dense16, Dense2',
-                                epochs=20, batch_size=32, parameters=model.count_params())
-                    meta['versions']['tensorflow'] = tf.__version__
-                    rng = np.random.default_rng(42)
-                    with (directory / 'history.csv').open('x', newline='', encoding='utf-8') as stream:
-                        writer = csv.writer(stream); writer.writerow(['epoch', 'train_scaled_mse'])
-                        for epoch in range(1, 21):
-                            order, total = rng.permutation(len(x)), 0.0
-                            for offset in range(0, len(x), 32):
-                                require(time.perf_counter() - started < 120, 'TCN training time limit exceeded')
-                                indices = order[offset:offset + 32]
-                                model.reset_metrics()
-                                loss = float(model.train_on_batch(x[indices], y[indices], return_dict=True)['loss'])
-                                require(np.isfinite(loss), 'Non-finite TCN loss')
-                                total += loss * len(indices)
-                            writer.writerow([epoch, total / len(x)]); stream.flush()
-                    model.save(directory / 'model.keras')
-            candidate = cls(method, model, scaler, directory, meta)
-            meta.update(status='COMPLETE', train_wall_seconds=time.perf_counter() - started,
-                        artifacts={p.name: sha256(p) for p in directory.iterdir() if p.name != 'training.json'})
-            write_json(directory / 'training.json', meta)
-            restored = cls.load(tf, directory)
-            require(np.allclose(candidate.predict(data['x']), restored.predict(data['x']), rtol=1e-5, atol=1e-5),
-                    'Comparison model reload differs')
-            return restored
+                    scaler = fit_scaler(data)
+                    x = transform_x(data['x'], scaler)
+                    y = (data['y'] / scaler['y_scale_m']).astype(np.float32)
+                    write_json(directory / 'preprocessing.json', scaler)
+                    if method == 'XGBoost':
+                        import xgboost as xgb
+                        settings = dict(max_depth=3, eta=0.05, subsample=1.0,
+                                        colsample_bytree=1.0, objective='reg:squarederror', tree_method='hist',
+                                        nthread=1, seed=42, device='cpu', verbosity=0)
+                        model = []
+                        for axis in range(2):
+                            regressor = xgb.train(settings, xgb.DMatrix(x.reshape(len(x), -1), label=y[:, axis], nthread=1),
+                                                  num_boost_round=100)
+                            regressor.save_model(directory / ('axis-%d.json' % axis))
+                            model.append(regressor)
+                        meta.update(architecture='Two independent 48-feature boosted-tree regressors',
+                                    hyperparameters=dict(settings, num_boost_round=100))
+                        meta['versions']['xgboost'] = xgb.__version__
+                    else:
+                        require(method in factories, 'Unknown model')
+                        tf.keras.utils.set_random_seed(42)
+                        model = trainer
+                        meta["training_runtime"] = "RESET_REUSE_COMPILED_TRAINER_V1"
+                        meta.update(architecture=ARCHITECTURES[method],
+                                    epochs=20, batch_size=32, parameters=model.count_params())
+                        meta['versions']['tensorflow'] = tf.__version__
+                        rng = np.random.default_rng(42)
+                        with (directory / 'history.csv').open('x', newline='', encoding='utf-8') as stream:
+                            writer = csv.writer(stream); writer.writerow(['epoch', 'train_scaled_mse'])
+                            for epoch in range(1, 21):
+                                order, total = rng.permutation(len(x)), 0.0
+                                for offset in range(0, len(x), 32):
+                                    require(time.perf_counter() - started < 120, method + ' training time limit exceeded')
+                                    indices = order[offset:offset + 32]
+                                    model.reset_metrics()
+                                    loss = float(model.train_on_batch(x[indices], y[indices], return_dict=True)['loss'])
+                                    require(np.isfinite(loss), 'Non-finite ' + method + ' loss')
+                                    total += loss * len(indices)
+                                writer.writerow([epoch, total / len(x)]); stream.flush()
+                        model.save(directory / 'model.keras')
+                candidate = cls(method, model, scaler, directory, meta)
+                meta.update(status='COMPLETE', train_wall_seconds=time.perf_counter() - started,
+                            artifacts={p.name: sha256(p) for p in directory.iterdir() if p.name != 'training.json'})
+                write_json(directory / 'training.json', meta)
+                restored = cls.load(tf, directory)
+                require(np.allclose(candidate.predict(data['x']), restored.predict(data['x']), rtol=1e-5, atol=1e-5),
+                        'Comparison model reload differs')
+                return restored
         except BaseException as error:
             meta.update(status='FAILED', error=str(error))
             write_json(directory / 'training.json', meta)
@@ -222,6 +230,8 @@ class ComparisonSession:
     def __init__(self, output, methods, tf, run_id, device_id):
         self.output, self.methods, self.tf = output, validate_methods(methods), tf
         self.models, self.pending, self.versions, self.latest = {}, [], [], []
+        self.previous_models, self.control_forecasts = {}, []
+        self.control_enabled = os.environ.get("CONTROL_MOBILITY_MODEL", "legacy") != "legacy"
         self.run_id, self.device_id, self.count = run_id, device_id, 0
         self.streams = []
         for name, fields in [('comparison_predictions.csv', PRED_FIELDS), ('comparison_evaluations.csv', EVAL_FIELDS)]:
@@ -229,15 +239,19 @@ class ComparisonSession:
             self.streams.append(stream)
         self.pred = csv.DictWriter(self.streams[0], fieldnames=PRED_FIELDS); self.pred.writeheader()
         self.evals = csv.DictWriter(self.streams[1], fieldnames=EVAL_FIELDS); self.evals.writeheader()
+        self.control_stream = (output / 'control_candidate_predictions.csv').open('x', newline='', encoding='utf-8') if self.control_enabled else None
+        self.control_writer = csv.DictWriter(self.control_stream, fieldnames=PRED_FIELDS) if self.control_stream else None
+        if self.control_writer: self.control_writer.writeheader(); self.streams.append(self.control_stream)
         self.save('RUNNING')
 
     def save(self, status):
         write_json(self.output / 'comparison.json', dict(schema_version=1, status=status, role='SHADOW_COMPARISON',
-                   serving_control=False, run_id=self.run_id, device_id=self.device_id, methods=self.methods,
+                   serving_control=False, capacity_inputs=self.control_enabled, retained_control_versions=2 if self.control_enabled else 0, run_id=self.run_id, device_id=self.device_id, methods=self.methods,
                    schedule='SHARED_LSTM_TRAINING_SNAPSHOTS', matched_per_method=self.count, versions=self.versions))
 
     def observe(self, row):
         self.latest = []
+        self.control_forecasts = []
         for p in self.pending:
             require(int(row['time_ms']) == p['target_ms'] and row['run_id'] == self.run_id
                     and row['device_id'] == self.device_id, 'Comparison target/identity differs')
@@ -245,13 +259,14 @@ class ComparisonSession:
             error = float(position_errors([[p['predicted_latitude_deg'], p['predicted_longitude_deg']]], [[lat, lon]])[0])
             e = dict(p, evaluated_at_sim_ms=int(row['time_ms']), actual_latitude_deg=lat, actual_longitude_deg=lon, position_error_m=error)
             self.evals.writerow(e)
-            self.latest.append(dict(model=p['model'], target_ms=p['target_ms'], position_error_m=error))
+            self.latest.append(dict(model=p['model'], model_version=p['model_version'], target_ms=p['target_ms'], position_error_m=error))
         if self.pending:
             self.count += 1
             self.streams[1].flush()
         self.pending = []
 
     def fit(self, request, snapshot):
+        self.previous_models = self.models if self.control_enabled else {}
         self.models = {}
         for method in self.methods:
             relative = Path('comparison-models') / SLUGS[method] / version_name(request.request_number)
@@ -261,7 +276,9 @@ class ComparisonSession:
         self.save('RUNNING')
 
     def predict(self, window):
-        for method, model in self.models.items():
+        entries = [(method, model, True) for method, model in self.models.items()]
+        entries += [(method, model, False) for method, model in self.previous_models.items() if method != "IMM/Kalman"]
+        for method, model, current in entries:
             started = time.perf_counter()
             delta = model.predict([window.x])
             gps = displacement_to_gps(delta, [[window.anchor_latitude_deg, window.anchor_longitude_deg]], REFERENCE)[0]
@@ -269,11 +286,13 @@ class ComparisonSession:
                      origin_ms=window.origin_ms, target_ms=window.target_ms, origin_node=window.origin_node,
                      predicted_latitude_deg=float(gps[0]), predicted_longitude_deg=float(gps[1]),
                      predict_wall_ms=(time.perf_counter() - started) * 1000)
-            self.pred.writerow(p); self.pending.append(p)
+            if current: self.pred.writerow(p); self.pending.append(p)
+            if self.control_writer: self.control_writer.writerow(p); self.control_forecasts.append(p)
         self.streams[0].flush()
+        if self.control_stream: self.control_stream.flush()
 
     def preview(self, now):
-        return dict(time_ms=now, methods=self.methods, matched=self.count, forecasts=self.pending, latest=self.latest)
+        return dict(time_ms=now, methods=self.methods, matched=self.count, forecasts=self.pending, control_forecasts=self.control_forecasts, latest=self.latest)
 
     def finish(self, expected):
         require(not self.pending and self.count == expected - 41 and self.models, 'Incomplete comparison stream')

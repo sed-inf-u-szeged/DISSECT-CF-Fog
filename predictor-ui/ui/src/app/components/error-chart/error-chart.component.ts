@@ -1,5 +1,5 @@
 import {AfterViewInit, Component, Input, OnChanges, OnInit, ViewChild} from '@angular/core';
-import Chart from "chart.js/auto";
+import Chart from "../../shared/replay-charts";
 import {Prediction} from "../../shared/Prediction";
 
 @Component({

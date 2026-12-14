@@ -2,6 +2,7 @@ package hu.u_szeged.inf.fog.simulator.prediction.mobility;
 
 import static org.junit.jupiter.api.Assertions.*;
 import hu.u_szeged.inf.fog.simulator.prediction.lifecycle.*;
+import hu.u_szeged.inf.fog.simulator.prediction.ForecastSnapshot;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.json.JSONArray;
@@ -177,6 +178,51 @@ class MobilityLifecycleAdapterTest {
         assertEquals(222.63898, MobilityLifecycleAdapter.distance(new double[] {0, 179.999}, new double[] {0, -179.999}), .00001);
     }
     @Test
+    void livePreviewExposesCandidateErrorsBeforePromotionWithoutScoringFutureTargets() throws Exception {
+        try (Stream stream = new Stream(105)) {
+            for (int i = 0; i < 105; i++) {
+                stream.observe(i, i * .001, i < 104);
+                if (i == 40) { stream.train(1); }
+                if (i >= 40 && i < 104) { stream.send(stream.forecast((i + 1) * .001)); }
+                stream.closeTick();
+                JSONObject preview = stream.adapter.preview();
+                if (i < 41) { assertEquals(0, preview.getJSONArray("evaluations").length()); }
+                if (i == 40) {
+                    assertEquals("HoldPosition", preview.getString("serving"));
+                    assertEquals(41 * 60000L, preview.getJSONObject("candidate_forecast").getLong("target_ms"));
+                }
+                if (i >= 41) {
+                    JSONArray evaluations = preview.getJSONArray("evaluations");
+                    assertEquals(3, evaluations.length());
+                    JSONObject lstm = evaluations.getJSONObject(2);
+                    assertEquals("LSTM", lstm.getString("model"));
+                    assertEquals("v0001", lstm.getString("model_version"));
+                    assertEquals(i * 60000L, lstm.getLong("target_ms"));
+                    assertEquals((i - 1) * 60000L, lstm.getLong("origin_ms"));
+                    assertEquals(0, lstm.getDouble("position_error_m"), 1e-9);
+                    assertEquals(111.31949, evaluations.getJSONObject(0).getDouble("position_error_m"), 1e-5);
+                    // Renderer-facing snapshots are detached from the adapter state.
+                    lstm.put("position_error_m", 999);
+                    assertEquals(0, stream.adapter.preview().getJSONArray("evaluations")
+                            .getJSONObject(2).getDouble("position_error_m"), 1e-9);
+                }
+                if (i == 41) { assertEquals(0, preview.getInt("promotions")); }
+                if (i == 104) { assertFalse(preview.has("candidate_forecast")); assertFalse(preview.has("forecast")); }
+            }
+            stream.adapter.finish();
+        }
+        assertEquals(1, summary().getInt("promotions"));
+        long scored = 0;
+        for (String line : Files.readString(directory.resolve("shared_lifecycle_events.jsonl")).split("\n")) {
+            JSONObject event = new JSONObject(line);
+            if ("EVALUATION".equals(event.getString("event"))) {
+                scored++;
+                assertEquals(0, event.getJSONArray("errors_m").getDouble(2), 1e-9);
+            }
+        }
+        assertEquals(64, scored);
+    }
+    @Test
     void closedLoopRefitsAfterFallbackAndRequalifiesOnItsOwnFutureTargets() throws Exception {
         try (Stream stream = new Stream(174, true)) {
             for (int i = 0; i < 174; i++) {
@@ -286,4 +332,74 @@ class MobilityLifecycleAdapterTest {
         assertFalse(summary().getBoolean("active_lstm"));
     }
 
+
+    @Test
+    void selectedInputMatchesEveryRecordedRowAcrossPromotionFallbackAndEnd() throws Exception {
+        java.util.List<ForecastSnapshot> inputs = new java.util.ArrayList<>();
+        try (Stream stream = new Stream(297)) {
+            assertEquals(ForecastSnapshot.Status.NOT_OBSERVED, stream.adapter.selectedForecast().status);
+            for (int i = 0; i < 297; i++) {
+                stream.observe(i, i * .001, i < 296);
+                assertEquals(ForecastSnapshot.Status.UPDATING, stream.adapter.selectedForecast().status);
+                if (i == 40) { stream.train(1); }
+                if (i >= 40 && i < 296) { stream.send(stream.forecast(i < 104 ? (i + 1) * .001 : 10)); }
+                stream.closeTick();
+                ForecastSnapshot input = stream.adapter.selectedForecast();
+                if (i < 8) { assertEquals(ForecastSnapshot.Status.WARMING_UP, input.status); }
+                else if (i == 296) { assertEquals(ForecastSnapshot.Status.SAMPLING_ENDED, input.status); }
+                else {
+                    inputs.add(input);
+                    ForecastSnapshot.Prediction selected = input.at("run", "0", i * 60000L, 60000).prediction.orElseThrow();
+                    assertEquals(i * .001, selected.observedPosition.orElseThrow().longitudeDegrees);
+                    assertEquals(i == 104 ? "LSTM" : "HoldPosition", selected.model);
+                    assertEquals(i == 104 ? "v0001" : "", selected.modelVersion);
+                }
+            }
+            stream.adapter.finish();
+            assertEquals(ForecastSnapshot.Status.SAMPLING_ENDED, stream.adapter.selectedForecast().status);
+        }
+        java.util.List<String> rows = Files.readAllLines(directory.resolve("shared_selected_predictions.csv"));
+        assertEquals(inputs.size() + 1, rows.size());
+        for (int i = 0; i < inputs.size(); i++) {
+            String[] row = rows.get(i + 1).split(",", -1);
+            ForecastSnapshot.Prediction input = inputs.get(i).prediction.orElseThrow();
+            assertEquals(Long.parseLong(row[0]), input.originMs);
+            assertEquals(Long.parseLong(row[1]), input.targetMs);
+            assertEquals(row[2], input.model);
+            assertEquals(row[3], input.modelVersion);
+            assertEquals(row[4].replace("\"", ""), input.predictorName);
+            assertEquals(Double.parseDouble(row[5]), input.predictedPosition.orElseThrow().latitudeDegrees);
+            assertEquals(Double.parseDouble(row[6]), input.predictedPosition.orElseThrow().longitudeDegrees);
+        }
+    }
+
+    @Test
+    void unfinishedOrFailedObservationNeverReturnsThePreviousSelectedPoint() throws Exception {
+        try (Stream stream = new Stream(105)) {
+            for (int i = 0; i < 40; i++) { stream.observe(i, 0, true); stream.closeTick(); }
+            assertEquals(ForecastSnapshot.Status.AVAILABLE, stream.adapter.selectedForecast().status);
+            stream.observe(40, 0, true); stream.train(1);
+            assertThrows(IllegalArgumentException.class, stream.adapter::endObservation);
+            assertEquals(ForecastSnapshot.Status.UPDATING, stream.adapter.selectedForecast().status);
+            assertTrue(stream.adapter.selectedForecast().prediction.isEmpty());
+            stream.adapter.fail("test missing response");
+            assertEquals(ForecastSnapshot.Status.FAILED, stream.adapter.selectedForecast().status);
+        }
+    }
+
+    @Test
+    void selectedInputRetainsDeviceOffsetAndCannotBeReusedForAnotherDevice() throws Exception {
+        try (MobilityLifecycleAdapter adapter = new MobilityLifecycleAdapter(manager, directory, "run", "2", 105)) {
+            for (int i = 0; i < 9; i++) {
+                adapter.observe("run", "2", 35500 + i * 60000L, 47, 19, true);
+                adapter.endObservation();
+            }
+            ForecastSnapshot input = adapter.selectedForecast();
+            long origin = 35500 + 8 * 60000L;
+            assertEquals(origin + 60000, input.at("run", "2", 9 * 60000L, 60000).prediction.orElseThrow().targetMs);
+            assertEquals(ForecastSnapshot.Status.AFTER_CUTOFF, input.at("run", "2", origin - 1, 60000).status);
+            assertEquals(ForecastSnapshot.Status.IDENTITY_MISMATCH, input.at("run", "1", origin, 60000).status);
+            assertEquals(ForecastSnapshot.Status.EXPIRED, input.at("run", "2", origin + 60000, 60000).status);
+        }
+    }
 }

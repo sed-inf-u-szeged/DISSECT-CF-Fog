@@ -1,6 +1,6 @@
 import { LoadEvaluation, LoadForecast, LoadNode, NodeLoadRun } from './NodeLoadRun';
 import { framesAt, LoadPlotPoint, paired } from './node-load-comparison';
-import { LOAD_CHART_COLORS, loadCanvasPoints } from './node-load-chart';
+import { LOAD_CHART_COLORS, LOAD_HISTORY_MINUTES, LOAD_FUTURE_MINUTES, loadCanvasPoints } from './node-load-chart';
 import { loadMetrics, loadVersionsAt } from './node-load-display';
 import { loadModelProgress } from './node-load-progress';
 
@@ -9,7 +9,7 @@ const MINUTE=60000;
 // Replay is the only viewport clock. Forecast origins only identify immutable
 // records; receiving a new vector must never reset the displayed time range.
 export function buildLoadTimeline(data:NodeLoadRun,node:LoadNode,time:number,final=false) {
-  const start=Math.max(0,time-192*MINUTE),end=start+256*MINUTE;
+  const start=Math.max(0,time-LOAD_HISTORY_MINUTES*MINUTE),end=start+(LOAD_HISTORY_MINUTES+LOAD_FUTURE_MINUTES)*MINUTE;
   const samples=node.samples.filter(s=>s.time_ms<=time);
   const observed=new Map(samples.map(s=>[s.time_ms,s.value]));
   const frames=framesAt(node,[...(data.baselines??[]),...data.models],time,data.interval_ms);
@@ -38,7 +38,7 @@ export function buildLoadTimeline(data:NodeLoadRun,node:LoadNode,time:number,fin
         group:rolling ? 'rolling-one-step' : `${p.model}/${p.version}/${p.origin_ms}`}));
   }
   const traces=[...(data.baselines??['Persistence']),...data.models].map(model=> {
-    const legacy=model==='Persistence',isBaseline=legacy||model==='ARIMA'||model==='LR';
+    const legacy=model==='Persistence',isBaseline=legacy||model==='ARIMA'||model==='LR'||model==='SeasonalNaive32';
     const blocks=legacy ? references : frames.flatMap(f=>f.vectors.has(model)?[f.vectors.get(model)!]:[]);
     const latest=blocks.at(-1) ?? (legacy && firstFit===undefined ? baseline.slice(-1) : []);
     // Rolling one-step history is useful before any trained block exists.

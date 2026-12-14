@@ -40,6 +40,32 @@ class MobilityLearningTest(unittest.TestCase):
         self.assertTrue(np.isfinite(transform_x(self.train['x'],scaler)).all())
         self.assertEqual(scaler['y_scale_m'],1)
 
+    def test_constant_speed_prefix_does_not_amplify_a_normal_turn(self):
+        self.train['x'][:,:,2] = 15 + np.linspace(-.0001,.0001,32).reshape(4,8)
+        self.train['x'][:,:,0] = 0
+        self.train['x'][:,:,1] = np.arange(-7,1) * 900
+        scaler = fit_scaler(self.train)
+        turn = self.train['x'].copy(); turn[:,:,2] = 8.9
+        turn[:,:,0],turn[:,:,1] = self.train['x'][:,:,1], self.train['x'][:,:,0]
+        result = transform_x(turn,scaler)
+        self.assertEqual(scaler['schema_version'],2)
+        self.assertLess(np.max(np.abs(result[:,:,:3])),10)
+        self.assertAlmostEqual(scaler['x_std'][0],scaler['x_std'][1])
+        self.assertLess(scaler['x_empirical_std'][2],.001)
+        self.assertGreaterEqual(scaler['x_std'][2],14.99)
+
+    def test_legacy_scaler_is_replayed_without_refitting(self):
+        old = dict(schema_version=1,x_mean=[0,0,15],x_std=[1,1,.000067])
+        x=np.zeros((1,8,6)); x[:,:,2]=8.9
+        expected=((8.9-15)/.000067)
+        self.assertAlmostEqual(float(transform_x(x,old)[0,0,2]),expected,delta=.01)
+
+    def test_stationary_training_can_transform_later_motion_without_nan(self):
+        self.train['x'][:,:,:3]=0
+        scaler=fit_scaler(self.train)
+        x=self.train['x'].copy(); x[:,:,0]=3000; x[:,:,2]=50
+        self.assertLessEqual(np.max(abs(transform_x(x,scaler)[:,:,:3])),50)
+
     def test_baselines_use_last_displacement(self):
         x=np.zeros((2,8,6));x[:,-2,:2]=[[-120,60],[0,-30]]
         baseline=baseline_displacements(x)

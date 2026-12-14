@@ -15,7 +15,7 @@ import org.json.JSONObject;
 /** Standalone ARIMA/LR adapters on the same causal 192-input, 64-target grid. */
 final class NodeLoadBaselines implements AutoCloseable {
     static final String VERSION = "online-v1";
-    static final List<String> METHODS = java.util.Arrays.asList("ARIMA", "LR");
+    static final List<String> METHODS = java.util.Arrays.asList("ARIMA", "LR", "SeasonalNaive32");
     private final Path output;
     private final String runId;
     private final NodeLoadLearning.Backend backend;
@@ -109,11 +109,20 @@ final class NodeLoadBaselines implements AutoCloseable {
         }
         return null;
     }
+    List<Forecast> candidates(String node, int target) {
+        Map<String, Forecast> latest = new LinkedHashMap<>();
+        for (Forecast value : pending.getOrDefault(node, java.util.Collections.emptyList())) {
+            Forecast old = latest.get(value.method);
+            if (value.target == target && (old == null || value.origin > old.origin)) latest.put(value.method, value);
+        }
+        return new ArrayList<>(latest.values());
+    }
     void finish() throws IOException, JSONException {
         Files.writeString(output.resolve("node_load_baseline_summary.json"), new JSONObject()
                 .put("schema_version", 2).put("run_id", runId).put("models", new JSONArray(METHODS))
                 .put("default_service", "LR").put("backup_service", "ARIMA").put("input_points", 192).put("output_points", 64)
                 .put("interval_ms", 60000).put("first_origin_index", 191).put("refit_stride", 64)
+                .put("seasonal_naive_period_samples", 32).put("seasonal_naive_role", "COMPARISON_ONLY")
                 .put("refit_at_neural_origins", true).put("arima_order", new JSONArray(java.util.Arrays.asList(3, 0, 0)))
                 .put("nonnegative_output", "CLIP_AT_ZERO").put("nonconverged_arima", "SKIP_BLOCK")
                 .put("generated", generated).put("matched", matched).put("unmatched", generated - matched).put("failed_fits", failed).toString(2));

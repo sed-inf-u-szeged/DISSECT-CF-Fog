@@ -55,4 +55,51 @@ class DeviceWorkloadProfileTest {
         assertFalse(config.metadata().contains("device_bytes_per_minute=100"));
         assertTrue(config.metadata().contains("device_bytes_max=1900"));
     }
+
+    @Test void noisyInputsAreBoundedSeededAndIndependentOfVisitOrder() {
+        DeviceWorkloadProfile noisy = DeviceWorkloadProfile.PERIODIC_NOISY;
+        boolean seedDiffers = false, deviceDiffers = false, cycleDiffers = false;
+        for (int device = 0; device < 15; device++) {
+            for (int minute = 0; minute < 480; minute++) {
+                long baseline = DeviceWorkloadProfile.PERIODIC_BURST.bytesAt(device, minute);
+                long bytes = noisy.bytesAt(device, minute, 42);
+                assertTrue(bytes * 100 >= baseline * 80 && bytes * 100 <= baseline * 120);
+                seedDiffers |= bytes != noisy.bytesAt(device, minute, 43);
+                deviceDiffers |= bytes != noisy.bytesAt(device + 32, minute, 42);
+                cycleDiffers |= bytes != noisy.bytesAt(device, minute + 32, 42);
+                noisy.bytesAt(99, 1439 - minute, 7);
+                assertEquals(bytes, noisy.bytesAt(device, minute, 42));
+            }
+        }
+        assertTrue(seedDiffers && deviceDiffers && cycleDiffers);
+        assertThrows(IllegalArgumentException.class, () -> noisy.bytesAt(0, 0));
+    }
+
+    @Test void noisyDemandDoesNotConsumeTheSharedMovementRandomStream() {
+        java.util.Random expected = new java.util.Random(42);
+        hu.mta.sztaki.lpds.cloud.simulator.util.SeedSyncer.centralRnd.setSeed(42);
+        for (int i = 0; i < 120; i++) { DeviceWorkloadProfile.PERIODIC_NOISY.bytesAt(0, i, 42); }
+        assertEquals(expected.nextLong(), hu.mta.sztaki.lpds.cloud.simulator.util.SeedSyncer.centralRnd.nextLong());
+    }
+
+    @Test void noisyPropertiesRoundTripWithExplicitSeedAndNoiseContract() throws Exception {
+        Path input = directory.resolve("noisy.properties");
+        Files.writeString(input, "seed=43\nmobility_strategy=nomadic\ndevice_workload=periodic-noisy\nwaypoints_m=0,0;1600,0;0,0\nroute_repeats=true\n");
+        MobilityScenarioConfig config = MobilityScenarioConfig.load(input);
+        config.save(directory);
+        MobilityScenarioConfig loaded = MobilityScenarioConfig.load(directory.resolve("scenario-effective.properties"));
+        assertEquals(config.metadata(), loaded.metadata());
+        assertTrue(config.metadata().contains("device_workload_noise_seed=43"));
+        assertTrue(config.metadata().contains("device_workload_noise_percent=20"));
+        assertFalse(config.metadata().contains("device_bytes_per_minute="));
+    }
+
+    @Test void JavaPayloadsMatchIndependentPythonAuditReferenceValues() {
+        DeviceWorkloadProfile p = DeviceWorkloadProfile.PERIODIC_NOISY;
+        assertEquals(96, p.bytesAt(0, 0, 42L));
+        assertEquals(2223, p.bytesAt(0, 16, 42L));
+        assertEquals(470, p.bytesAt(14, 479, 42L));
+        assertEquals(1900, p.bytesAt(0, 16, 43L));
+        assertEquals(285, p.bytesAt(99, 1439, 2147483647L));
+    }
 }

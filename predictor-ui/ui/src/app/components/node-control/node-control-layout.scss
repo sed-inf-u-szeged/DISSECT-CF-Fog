@@ -1,0 +1,64 @@
+@media (max-width: 900px) {
+  .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .inputs { grid-template-columns: 1fr; }
+  .decision-bar { align-items: flex-start; }
+}
+@media (max-width: 550px) {
+  .control-panel { padding: 10px; }
+  .overview { gap: 8px; }
+  .decision-bar { flex-direction: column; }
+  .counts { gap: 12px; }
+}
+
+.map-column { width: 100%; min-width: 0; }
+.decision-inspector {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(0, 2fr);
+  align-items: start;
+  gap: 16px 24px;
+  margin: 14px 0;
+  padding: 14px 0;
+  border-block: 1px solid #ffffff20;
+}
+.decision-inspector h2 { font-size: 15px; margin: 0 0 4px; }
+.selected-allocation { min-width: 0; }
+.capacity-steps {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template: auto auto / repeat(5, minmax(0, 1fr));
+  align-items: end;
+  margin: 8px 0;
+  padding: 8px 0;
+  background: #ffffff06;
+  border-radius: 3px;
+  text-align: center;
+}
+.capacity-steps > div { display: contents; }
+.capacity-steps span { color: #bbc3cf; font-size: 12px; line-height: 1.25; }
+.capacity-steps b { margin-top: 3px; font-size: 19px; color: #ffd174; font-variant-numeric: tabular-nums; }
+.city-memory { color: #c5cbd5; font-size: 12px; }
+.city-memory strong { color: #f0f1f5; }
+.count { text-align: center; font-variant-numeric: tabular-nums; }
+.resource-analysis {
+  display: grid;
+  grid-template-columns: minmax(0, 2.2fr) minmax(260px, 1fr);
+  grid-template-areas: "forecast progress" "capacity progress";
+  align-items: start;
+  align-content: start;
+  gap: 12px 18px;
+}
+.resource-analysis.reference-view { grid-template: "forecast" auto "capacity" auto / minmax(0,1fr); }
+.linked-forecast { grid-area: forecast; }
+.progress-board { grid-area: progress; }
+.linked-charts { grid-area: capacity; }
+.linked-forecast, .linked-charts, .progress-board {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #ffffff20;
+  border-radius: 4px;
+}
+@media (max-width: 820px) {
+  .decision-inspector { grid-template-columns: minmax(0, 1fr); }
+  .resource-analysis { grid-template: "forecast" auto "progress" auto "capacity" auto / minmax(0, 1fr); }
+}
+@media (max-width: 480px) { .capacity-steps span { font-size: 10px; } }

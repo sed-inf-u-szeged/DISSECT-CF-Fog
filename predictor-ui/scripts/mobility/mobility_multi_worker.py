@@ -1,7 +1,8 @@
-"""Multiplex independent causal device sessions through one sequential Python worker."""
+"""Own an isolated device partition; Java commits replies at observation barriers."""
 import argparse
 from contextlib import ExitStack, redirect_stdout
 import csv
+import faulthandler
 import gc
 import io
 import json
@@ -60,6 +61,7 @@ class DeviceSession:
         self.output, self.run_id, self.device_id = output, run_id, device_id
         self.expected, self.now = expected, -1
         self.stack = ExitStack()
+        self.closed = False
         self.buffer = OnlineSampleBuffer(TrainingPolicy(**read_json(policy_path)), allowed_nodes)
         self.policy_hash = sha256(policy_path)
         self.policy_path, self.issued, self.finished = policy_path, 0, False
@@ -75,7 +77,8 @@ class DeviceSession:
             self.inputs = self.stack.enter_context((output / "online_inputs.jsonl").open("x", encoding="utf-8"))
             self.timing_stream = self.stack.enter_context((output / "timings.csv").open("x", encoding="utf-8", newline=""))
             self.timing_writer = csv.writer(self.timing_stream)
-            self.timing_writer.writerow(["device_id", "sim_time_ms", "operation", "model_version", "wall_seconds"])
+            self.timing_writer.writerow(["device_id", "sim_time_ms", "operation", "model_version", "wall_seconds",
+                                         "start_monotonic_ns", "end_monotonic_ns", "worker_pid"])
 
             def timed_trainer(request, snapshot, directory):
                 started = time.perf_counter_ns()
@@ -94,8 +97,9 @@ class DeviceSession:
 
     def timing(self, operation, version, nanos):
         seconds = nanos / 1e9
+        ended = time.perf_counter_ns()
         self.times[operation].append(seconds)
-        self.timing_writer.writerow([self.device_id, self.now, operation, version, seconds])
+        self.timing_writer.writerow([self.device_id, self.now, operation, version, seconds, ended - nanos, ended, os.getpid()])
         self.timing_stream.flush()
 
     def save(self, status, **extra):
@@ -164,23 +168,44 @@ class DeviceSession:
 
     def fail(self, error):
         self.save("FAILED", error=str(error))
-        if self.observer is not None:
+        if self.observer is not None and not self.closed:
             self.observer.fail(error)
 
     def close(self):
-        if self.observer is not None:
-            self.observer.close()
-        if self.comparison is not None:
-            self.comparison.close()
-        self.stack.close()
+        if self.closed:
+            return
+        self.closed = True
+        # Always attempt every close, including our CSV/JSONL files, even if a
+        # comparison or lifecycle stream reports an error while flushing.
+        with ExitStack() as cleanup:
+            cleanup.callback(self.stack.close)
+            if self.comparison is not None:
+                cleanup.callback(self.comparison.close)
+            if self.observer is not None:
+                cleanup.callback(self.observer.close)
 
 
-def serve_multi(policy, output, run_id, count, expected, trainer, stream, reply, methods=(), tf=None):
+def close_sessions(sessions):
+    """Close every device; propagate a flush/close error instead of sending DONE."""
+    with ExitStack() as cleanup:
+        for session in sessions.values():
+            cleanup.callback(session.close)
+
+
+def serve_multi(policy, output, run_id, count, expected, trainer, stream, reply, methods=(), tf=None,
+                workers=1, worker_index=0):
     require(type(count) is int and 1 <= count <= 100 and 105 <= expected <= 1441, "Invalid device or observation count")
+    require(type(workers) is int and workers in (1, 2, 4) and workers <= count
+            and type(worker_index) is int and 0 <= worker_index < workers, "Invalid worker partition")
     require(run_id and TrainingPolicy(**read_json(policy)) == TrainingPolicy(), "Invalid run identity or policy")
+    owned = list(range(worker_index, count, workers))
     state = dict(schema_version=1, status="RUNNING", run_id=run_id, device_count=count,
-                 worker_processes=1, scheduling="SEQUENTIAL_SHARED_WORKER", connection_control=False)
-    manifest = output / "multi-worker.json"
+                 worker_processes=workers, worker_index=worker_index, owned_device_ids=[str(i) for i in owned],
+                 pid=os.getpid(), worker_threads=int(os.environ.get("MOBILITY_TF_THREADS", "2")),
+                 scheduling="SEQUENTIAL_SHARED_WORKER" if workers == 1 else "BARRIER_DEVICE_PARTITION_V1",
+                 connection_control=False)
+    manifest = output / "multi-worker.json" if workers == 1 else output / "workers" / str(worker_index) / "multi-worker.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
     require(not manifest.exists(), "Refusing existing worker output")
     allowed_nodes = ("mobility-west", "mobility-east")
     topology_file = output / "node_topology.json"
@@ -197,7 +222,7 @@ def serve_multi(policy, output, run_id, count, expected, trainer, stream, reply,
     sessions = {}
     write_json(manifest, state)
     try:
-        for i in range(count):
+        for i in owned:
             child = output / "devices" / str(i)
             child.mkdir(parents=True, exist_ok=True)
             sessions[str(i)] = DeviceSession(child, run_id, str(i), policy, expected, trainer, reply, methods, tf, allowed_nodes)
@@ -223,21 +248,41 @@ def serve_multi(policy, output, run_id, count, expected, trainer, stream, reply,
             tick = now
             sessions[device_id].observe(observation, command)
         require(ended, "Worker stream ended without complete END")
-        metrics = [session.finish() for session in sessions.values()]
-        state.update(status="COMPLETE", devices=metrics, observations=count * expected,
-                     prediction_origins=count * (expected - 9))
+        shutdown_started = time.perf_counter()
+        state.update(shutdown_phase="FINALIZING_RESULTS")
         write_json(manifest, state)
-        print("DONE\t%d\t%d\t%d" % (count, count * expected, count * (expected - 9)), file=reply, flush=True)
+        print("WORKER_FINALIZING index=%d devices=%d" % (worker_index, len(owned)), file=sys.stderr, flush=True)
+        metrics = [session.finish() for session in sessions.values()]
+        state.update(shutdown_phase="CLOSING_OUTPUTS")
+        write_json(manifest, state)
+        close_sessions(sessions)
+        state.update(status="COMPLETE", devices=metrics, observations=len(owned) * expected,
+                     prediction_origins=len(owned) * (expected - 9), shutdown_phase="OUTPUTS_CLOSED",
+                     shutdown_seconds=time.perf_counter() - shutdown_started)
+        write_json(manifest, state)
+        print("WORKER_OUTPUTS_CLOSED index=%d observations=%d prediction_origins=%d" %
+              (worker_index, state["observations"], state["prediction_origins"]), file=sys.stderr, flush=True)
+        print("DONE\t%d\t%d\t%d" % (len(owned), len(owned) * expected, len(owned) * (expected - 9)), file=reply, flush=True)
         return state
     except BaseException as error:
         state.update(status="FAILED", error=str(error))
         write_json(manifest, state)
         for session in sessions.values():
-            session.fail(error)
+            try:
+                session.fail(error)
+            except Exception:
+                # Preserve the original error if a damaged output also prevents
+                # its per-device failure report from being written.
+                traceback.print_exc(file=sys.stderr)
         raise
     finally:
-        for session in sessions.values():
-            session.close()
+        failure_in_progress = sys.exc_info()[0] is not None
+        try:
+            close_sessions(sessions)
+        except Exception:
+            if not failure_in_progress:
+                raise
+            traceback.print_exc(file=sys.stderr)
 
 
 def main():
@@ -247,15 +292,21 @@ def main():
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--devices", type=int, required=True)
     parser.add_argument("--observations", type=int, required=True)
+    parser.add_argument("--workers", type=int, choices=(1, 2, 4), default=1)
+    parser.add_argument("--worker-index", type=int, default=0)
     args = parser.parse_args()
     try:
+        # Native-runtime failures may not produce a regular Python traceback.
+        faulthandler.enable(file=sys.stderr, all_threads=True)
         with redirect_stdout(sys.stderr):
             tf = tensorflow_runtime()
         from mobility_comparison_models import validate_methods, preflight
         methods = validate_methods(json.loads(os.environ.get("MOBILITY_COMPARISON_MODELS", "[]")))
         preflight(methods)
         serve_multi(args.training, args.output, args.run_id, args.devices, args.observations,
-                    lambda request, snapshot, directory: OnlineLstm.fit(tf, request, snapshot, directory), sys.stdin, sys.stdout, methods, tf)
+                    lambda request, snapshot, directory: OnlineLstm.fit(tf, request, snapshot, directory),
+                    sys.stdin, sys.stdout, methods, tf, args.workers, args.worker_index)
+        print("WORKER_MAIN_RETURN index=%d code=0" % args.worker_index, file=sys.stderr, flush=True)
         return 0
     except Exception:
         traceback.print_exc(file=sys.stderr)

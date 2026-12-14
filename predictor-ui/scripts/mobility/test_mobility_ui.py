@@ -71,5 +71,19 @@ class UiConfigurationTest(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 validate_config(self.config(infrastructure='hungary-cities', **fields))
 
+    def test_city_trip_is_opt_in_and_does_not_relax_generic_waypoint_limits(self):
+        self.assertEqual(validate_config(self.config())['cityTrip'], 'local')
+        cfg = self.config(infrastructure='hungary-cities', cityPlacement='distributed', strategy='nomadic',
+                          cityTrip='sopron-szombathely-return', cityTripSpeed=15, cityCoverageKm=30)
+        text = scenario_text(cfg)
+        self.assertIn('city_trip=sopron-szombathely-return\n', text)
+        self.assertIn('city_trip_speed_m_s=15.0\n', text)
+        for fields in [dict(strategy='random-walk'), dict(infrastructure='two-node'),
+                       dict(cityPlacement='Sopron_fog2'), dict(cityTrip='unknown'),
+                       dict(cityTripSpeed=True), dict(cityTripSpeed=0), dict(cityTripSpeed=51),
+                       dict(cityTrip='local'), dict(waypoints=[[0, 0], [10001, 0]])]:
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                validate_config(dict(cfg, **fields))
+
 
 if __name__=='__main__': unittest.main()

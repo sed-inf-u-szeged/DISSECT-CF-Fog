@@ -20,14 +20,19 @@ MAIN = "hu.u_szeged.inf.fog.simulator.demo.simple.MobilityPredictionSimulation"
 BASE = "simulator/src/main/java/hu/u_szeged/inf/fog/simulator/"
 SOURCES = [BASE + name + ".java" for name in (
     "demo/simple/MobilityPredictionSimulation", "demo/simple/MobilityScenarioConfig", "demo/simple/DeviceWorkloadProfile", "demo/CityTopology",
-    "iot/mobility/MobilitySampleRecorder", "application/MobilityTaskMetrics",
-    "iot/MobilityDeviceMetrics", "prediction/communication/launchers/MobilityUiLauncher",
+    "iot/mobility/RandomCityMotion", "iot/mobility/RandomCityMobilityStrategy", "iot/mobility/MobilitySampleRecorder", "application/MobilityTaskMetrics", "application/AppVm",
+    "iot/MobilityDeviceMetrics", "iot/Device", "iot/SmartDevice", "iot/Sensor", "application/Application", "application/BrokerReservationBook",
+    "prediction/mobility/PredictiveBrokerWarmup", "prediction/mobility/MobilityWorkerProcess", "prediction/communication/launchers/MobilityUiLauncher",
     "prediction/FixedIntervalSampler", "prediction/NodeLoadListener",
     "prediction/NodeLoadPersistence", "prediction/NodeLoadBaselines",
     "prediction/NodeLoadLearning", "prediction/NodeLoadModelWorker",
+    "prediction/ControlModelSelector", "prediction/ForecastSnapshot",
     "prediction/lifecycle/LifecycleAssessment", "prediction/lifecycle/LifecycleAssessmentSource",
     "prediction/lifecycle/LifecycleCoordinator", "prediction/lifecycle/LifecycleManager",
     "prediction/mobility/MobilityLifecycleAdapter", "prediction/mobility/MobilityPositionBaselines", "prediction/OnlineTrainingSchedule")]
+# Recompile and fingerprint the native rounding fix even if target/classes is
+# from an earlier build. Result audits must use the same resource model.
+SOURCES += ["simulator/src/main/java/hu/mta/sztaki/lpds/cloud/simulator/iaas/resourcemodel/ResourceConsumption.java"]
 PLAN = "simulator/src/main/resources/demo/mobility/dataset-v1/dataset-plan.json"
 JAR = "simulator/target/dissect-cf-fog-1.0.0-SNAPSHOT-jar-with-dependencies.jar"
 XML = "simulator/src/main/resources/demo/LPDS_original.xml"
@@ -64,7 +69,11 @@ def execute(command, root, log, timeout):
             raise
 
 
-def prepare(root, batch, java):
+def prepare(root, batch, java, *, capacity_control=False):
+    source_names = list(SOURCES)
+    if capacity_control:
+        from capacity_control_launch import capacity_sources
+        source_names += capacity_sources(root)
     runtime = batch / "runtime"
     runtime.mkdir()
     classes = runtime / "classes"
@@ -76,7 +85,7 @@ def prepare(root, batch, java):
     for name in ("LPDS_32.xml", "LPDS_16.xml"):
         shutil.copy2(root / "simulator/src/main/resources/demo/XML_examples" / name, runtime / "XML_examples" / name)
     source_files = []
-    for relative in SOURCES:
+    for relative in dict.fromkeys(source_names):
         target = runtime / "source" / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / relative, target)

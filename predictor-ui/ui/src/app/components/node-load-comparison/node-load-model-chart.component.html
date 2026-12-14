@@ -14,7 +14,7 @@
       <ng-container *ngIf="trace.metrics.count; else noScores">
         <div class="metric"><span>Within tolerance</span><strong>{{metric(trace.metrics.within)}}{{trace.metrics.within===null ? '' : ' %'}}</strong></div>
         <div class="metric"><span>MAE (bytes) ↓</span><strong>{{metric(trace.metrics.mae)}}</strong></div>
-        <div class="note">{{trace.metrics.count}} / {{trace.latest.length}} targets observed</div>
+        <div class="note">{{trace.metrics.count===trace.latest.length?'Complete evaluation':'Partial evaluation'}} · {{trace.metrics.count}} / {{trace.latest.length}} targets</div>
       </ng-container>
       <ng-template #noScores><div class="note">{{trace.latest.length ? 'Waiting for actual target values · 0 / '+trace.latest.length+' observed.' : 'No saved forecast at this time.'}}</div></ng-template>
       <div class="note">Forecast status: {{trace.state}}</div>

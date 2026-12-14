@@ -35,7 +35,7 @@ export function buildAlignedLoadScores(data:NodeLoadRun,node:LoadNode,time:numbe
       const actual=observed.get(p.target_ms)!;
       return {...p,actual_bytes:actual,absolute_error_bytes:Math.abs(p.predicted_bytes-actual)};
     });
-    return {model,version:vector[0]?.version,available:vector.length===64,metrics:loadMetrics(evaluated,data.policy)};
+    return {model,version:vector[0]?.version,available:vector.length===64,metrics:loadMetrics(evaluated,data.policy), reference80: evaluated.length===64 ? loadMetrics(evaluated,{matched_targets:64,minimum_within_tolerance_percent:80,relative_tolerance:.2,absolute_tolerance_bytes:.1}).within!>=80 : null};
   });
   return {options,rows,origin:chosen?.origin,start:chosen?.targets[0],end:chosen?.targets.at(-1),
     matched:chosen?.matched.length??0,total:64,available:rows.filter(r=>r.available).length,

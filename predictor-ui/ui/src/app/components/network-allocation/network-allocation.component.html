@@ -1,0 +1,40 @@
+<section aria-label="Network memory allocation" class="network-allocation">
+  <header>
+    <div><h2>Shared compute memory</h2>
+      <span>{{memory(limit)}} budget</span>
+      <small *ngIf="data?.overview?.[0] as sample">Decision {{minutes(sample.atMs)}}</small>
+    </div>
+    <dl>
+      <div><dt>Allocated to VMs</dt><dd>{{memory(data?.budget?.memoryUsedBytes)}}</dd></div>
+      <ng-container *ngIf="data?.budget as budget">
+        <div *ngIf="budget.memoryCommittedBytes != null && budget.memoryUsedBytes != null">
+          <dt>Held on hosts</dt><dd>{{memory(budget.memoryCommittedBytes - budget.memoryUsedBytes)}}</dd>
+        </div>
+      </ng-container>
+      <div><dt>{{balance != null && balance < 0 ? 'Over budget' : 'Budget remaining'}}</dt><dd>{{balance == null ? '—' : memory(absolute(balance))}}</dd></div>
+      <div><dt>Allocated VMs</dt><dd>{{counts?.allocated ?? '—'}}</dd></div>
+      <div><dt>Working VMs</dt><dd>{{counts?.working ?? '—'}}</dd></div>
+    </dl>
+    <ng-container *ngIf="data?.budget as budget">
+      <meter *ngIf="budget.memoryCommittedBytes != null && budget.memoryLimitBytes > 0" min="0"
+        [max]="budget.memoryLimitBytes" [value]="budget.memoryCommittedBytes" aria-label="Committed share of memory budget"></meter>
+    </ng-container>
+  </header>
+  <div class="city-grid">
+    <button type="button" *ngFor="let node of nodes" (click)="citySelected.emit(node.name)"
+      [attr.data-allocation-node]="node.name" [attr.aria-pressed]="node.name === selectedId">
+      <strong>{{city(node.name)}}</strong>
+      <ng-container *ngIf="byCity.get(node.name) as row;else unknown">
+        <ng-container *ngIf="row.applied && row.observation as observed;else unconfirmed">
+          <b>{{memory(observed.capacity.memoryBytes)}}</b>
+          <small>{{observed.capacity.reserved}} allocated · {{observed.capacity.busy}} working</small>
+          <small class="held-memory" [style.visibility]="row.hostReservationBytes ? null : 'hidden'">+ {{memory(row.hostReservationBytes)}} held on hosts</small>
+        </ng-container>
+        <ng-template #unconfirmed><b>—</b><small>Execution unconfirmed</small></ng-template>
+      </ng-container>
+      <ng-template #unknown><b>—</b><small>{{data?.overview?.length ? 'No node record' : 'Awaiting snapshot'}}</small></ng-template>
+    </button>
+  </div>
+  <p *ngIf="data && !data.latest">No allocation snapshot has been recorded by this time.</p>
+  <p *ngIf="data?.latest && !data?.latest?.applied">The plan is recorded. Actual allocation is unconfirmed.</p>
+</section>

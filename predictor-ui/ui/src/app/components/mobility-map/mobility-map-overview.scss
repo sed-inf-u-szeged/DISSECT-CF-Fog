@@ -1,0 +1,8 @@
+
+.overview-button{width:100%;margin:8px 0}.map-navigation{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:0 16px 10px}.map-navigation span{font-size:11px;color:#b8c1d1}.connected-list{max-height:210px;overflow:auto;overscroll-behavior:contain;scrollbar-color:#60616d #26262d}.device-search{display:grid;gap:5px;margin:9px 0;color:#b8c1d1;font-size:11px}.device-search input{width:100%;box-sizing:border-box;min-width:0;background:#1e1e23;border:1px solid #565662;border-radius:4px;padding:6px;color:#e6e8ef;font:inherit}.prediction-summary{margin-top:12px;border-top:1px solid #41414c;padding-top:12px;font-size:12px}.connected-list:focus-visible,input:focus-visible{outline:2px solid #ffd174;outline-offset:2px}
+
+.map-layout.linked-map {display:block}
+.linked-map .map-canvas svg {height:clamp(235px, 39vh, 445px);width:100%}
+.linked-map .map-toolbar,.linked-map .reading-guide,.linked-map .map-navigation {padding-block:5px}
+.linked-map .hint {margin-block:4px}
+.linked-map .map-foot {padding-block:5px}

@@ -20,7 +20,7 @@ export interface MobilityLoad {
   node: string;
   device_upload_completed_bytes_derived: number; offload_sent_bytes: number;
   offload_received_bytes: number; waiting_assignment_bytes: number;
-  running_tasks: number; completed_tasks: number;
+  running_tasks: number; completed_tasks: number; running_task_bytes?:number; completed_task_bytes?:number;
   device_generated_bytes: number; device_upload_completed_bytes_total: number;
   offload_event_sequence: number;
 }
@@ -30,7 +30,12 @@ export interface MobilityTransfer {
   source_node: string; destination_node: string; bytes: number;
 }
 export interface MobilitySummary { model: string; evaluated: number; tp: number; fn: number; fp: number; tn: number; }
+export interface DeviceDataSample {device_id:number;time_ms:number;sequence:number;event:string;generated_bytes:number;upload_completed_bytes:number;}
 export interface MobilityRun {
+  deviceData?:DeviceDataSample[];
+  orchestration?: {broker_policy:string; disconnected_ms:number; gap_count:number; leases_granted:number;
+    leases_consumed:number; leases_expired:number; leases_cancelled:number; upload_latency_mean_ms:number;
+    upload_latency_p95_ms:number; upload_latency_max_ms:number; energy_joules:number; energy_window_end_ms:number};
   label: string; props: Record<string, string>; nodes: MobilityNode[];
   observations: MobilityObservation[]; predictions: MobilityForecast[];
   evaluations: MobilityEvaluation[]; frames: MobilityFrame[];
@@ -39,11 +44,11 @@ export interface MobilityRun {
   learning?: MobilityLearningRun;
   comparison?: MobilityComparisonRun;
   devices?: { id: number; data: MobilityRun }[];
-  multi?: { run_id: string; device_count: number; status: string };
+  multi?: { capacity_control?: boolean; capacity_trace_schema_version?: number; run_id: string; device_count: number; status: string; worker_processes?: number };
   nodeLoad?: NodeLoadRun;
 }
 
-export type ComparisonMethod = 'IMM/Kalman' | 'XGBoost' | 'TCN';
+export type ComparisonMethod = 'IMM/Kalman' | 'XGBoost' | 'TCN' | 'GRU' | 'PatchTST';
 export type MobilityMethod = 'HoldPosition' | 'ConstantVelocity' | 'LSTM' | ComparisonMethod;
 export interface MobilityComparisonRun {
   methods: ComparisonMethod[]; predictions: PositionPrediction[]; evaluations: PositionEvaluation[];

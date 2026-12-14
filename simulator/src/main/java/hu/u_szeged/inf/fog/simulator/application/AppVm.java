@@ -3,6 +3,7 @@ package hu.u_szeged.inf.fog.simulator.application;
 import hu.mta.sztaki.lpds.cloud.simulator.Timed;
 import hu.mta.sztaki.lpds.cloud.simulator.iaas.PhysicalMachine;
 import hu.mta.sztaki.lpds.cloud.simulator.iaas.VirtualMachine;
+import hu.mta.sztaki.lpds.cloud.simulator.iaas.resourcemodel.ResourceConsumption;
 
 /**
  * This class holds information about a virtual machine
@@ -39,6 +40,17 @@ public class AppVm {
      * The number of tasks this VM has processed.
      */
     public int taskCounter;
+
+    /** Input bytes of the currently executing task, not a partial completion estimate. */
+    long runningTaskBytes;
+
+    /** Native compute task; never substitute input bytes for its remaining work. */
+    ResourceConsumption runningTask;
+    long runningTaskStartedAtMs;
+    double runningTaskInitialWork;
+
+    /** Input bytes of tasks whose compute completion callback has fired. */
+    long completedTaskBytes;
 
     /**
      * The timestamp when this VM was created.

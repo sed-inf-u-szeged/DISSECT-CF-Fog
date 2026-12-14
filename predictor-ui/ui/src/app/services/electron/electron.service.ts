@@ -1,3 +1,5 @@
+import {NodeControlData, NodeControlRequest} from '../../shared/NodeControl';
+import {MobilityResultAssembler, ResultChunk, ResultProgress} from '../../shared/mobility-result-stream';
 import { Injectable, NgZone } from '@angular/core';
 import { Observable, ReplaySubject, Subject } from 'rxjs';
 import { MobilityRun } from 'src/app/shared/MobilityRun';
@@ -9,6 +11,10 @@ import { MobilityJobState, MobilityLiveBatch, MobilityRunRequest, MobilityJobSna
 })
 export class ElectronService {
   api: string = 'electron-api'
+
+  private resultAssembler = new MobilityResultAssembler();
+  private resultProgressSubject = new ReplaySubject<ResultProgress>(1);
+  public mobilityResultProgress$ = this.resultProgressSubject.asObservable();
 
   private mobilitySubject = new ReplaySubject<MobilityRun>(1);
   public mobilityUpdates$ = this.mobilitySubject.asObservable();
@@ -28,6 +34,21 @@ export class ElectronService {
       this.errorSubject.next('Electron API is not supported in Browser!')
       throw Error('[readData] Electron API is not supported in Browser!');
     }
+    const api=(window as any)[this.api];
+    api.onMobilityResultProgress?.((state:ResultProgress)=>{
+      if(state.error)this.resultAssembler.reset();
+      this.zone.run(()=>this.resultProgressSubject.next(state));
+    });
+    api.onMobilityResultChunk?.((packet:ResultChunk)=>{
+      try {
+        const run=this.resultAssembler.accept(packet);
+        if(run)this.zone.run(()=>this.mobilitySubject.next(run));
+        api.acknowledgeMobilityResult({id:packet.id,seq:packet.seq});
+      } catch(error) {
+        this.resultAssembler.reset();
+        api.acknowledgeMobilityResult({id:packet.id,seq:packet.seq,error:String(error)});
+      }
+    });
     (window as any)[this.api].onMobilityUpdated?.((data: MobilityRun) => {
       this.zone.run(() => this.mobilitySubject.next(data));
     });
@@ -48,6 +69,10 @@ export class ElectronService {
     }
   }
 
+  async readNodeControl(request:NodeControlRequest):Promise<NodeControlData> {
+    const read=(window as any)[this.api]?.readNodeControl;
+    return read ? read(request) : {recordingStatus:'NOT_RECORDED'};
+  }
   async openMobilityRun(): Promise<boolean> {
     return (window as any)[this.api].openMobilityRun();
   }

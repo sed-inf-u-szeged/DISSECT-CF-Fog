@@ -1,0 +1,54 @@
+<section class="preview" *ngIf="plan" aria-label="Planned route and fog coverage">
+  <h4>Route & coverage preview</h4>
+  <p class="sequence">{{routeSequence}}</p>
+  <div class="metrics">
+    <div><small>{{setup.routeEnd==='repeat'?'Distance per loop':'Route distance'}}</small><strong>{{plan.valid?'≈ '+(plan.metres/1000 | number:'1.2-2')+' km':'—'}}</strong></div>
+    <div><small>{{setup.routeEnd==='repeat'?'Travel time per loop':'Travel time'}}</small><strong>{{plan.valid&&plan.minutes!==null?'≈ '+(plan.minutes | number:'1.1-1')+' min':'—'}}</strong></div>
+    <div [class.gap-metric]="plan.valid&&plan.radius!==null&&plan.gapMetres>1"><small>Outside fog coverage</small><strong>{{plan.valid&&plan.radius!==null?'≈ '+(plan.gapMetres/1000 | number:'1.2-2')+' km':'—'}}</strong></div>
+  </div>
+  <div class="scope">
+    <label *ngIf="!setup.usingCities&&!setup.usingGeographic&&setup.config.cityPlacement==='distributed'">Preview starting group
+      <select aria-label="Preview starting group" [value]="plan.originId" (change)="selectedOrigin=$any($event.target).value">
+        <option *ngFor="let n of plan.origins" [value]="n.id">{{n.name}} · {{n.devices}} device(s)</option>
+      </select>
+    </label>
+    <p *ngIf="setup.usingCities">{{plan.groupSize}} device(s) share this route from {{originName}}.</p>
+    <p *ngIf="setup.usingGeographic">{{plan.groupSize}} device(s) · Start {{setup.geographicStart.lat | number:'1.4-5'}}° N, {{setup.geographicStart.lon | number:'1.4-5'}}° E</p>
+    <p *ngIf="!setup.usingCities&&!setup.usingGeographic">Showing the route for {{plan.groupSize}} device(s) starting at {{originName}}. Relative waypoints are applied separately at each starting city.</p>
+  </div>
+  <div class="toolbar" role="group" aria-label="Preview view controls">
+    <div><button type="button" [class.active]="view==='coverage'" [attr.aria-pressed]="view==='coverage'" (click)="fit('coverage')">Route & coverage</button><button type="button" [class.active]="view==='detail'" [attr.aria-pressed]="view==='detail'" (click)="fit('detail')">Route detail</button><button type="button" [class.active]="view==='network'" [attr.aria-pressed]="view==='network'" (click)="fit('network')">All nodes</button></div>
+    <div><button type="button" aria-label="Zoom in route preview" (click)="zoom(.75)">+</button><button type="button" aria-label="Zoom out route preview" (click)="zoom(1/.75)">−</button></div>
+  </div>
+  <div class="map-frame">
+    <svg viewBox="0 0 900 460" role="img" tabindex="0" aria-label="Planned route with numbered stops and fog access areas. Drag to pan; arrow keys pan, plus and minus zoom, Home fits the route."
+      (keydown)="key($event)" (pointerdown)="startPan($event)" (pointermove)="pan($event)" (pointerup)="stopPan()" (pointercancel)="stopPan()" (lostpointercapture)="stopPan()">
+      <ng-container *ngFor="let n of nodes"><path *ngIf="n.outline" [attr.d]="n.outline" class="coverage" [class.visited]="plan.intersected.includes(n.id)" [class.reference]="setup.usingGeographic&&n.id===setup.referenceCity"><title>{{n.name}} · {{plan.radius! / 1000}} km fog access radius</title></path></ng-container>
+      <ng-container *ngFor="let line of segments"><path [attr.d]="line.path" class="route"/><path *ngFor="let gap of line.gaps" [attr.d]="gap" class="uncovered"/><path [attr.d]="line.arrow" class="direction"/></ng-container>
+      <ng-container *ngFor="let n of nodes"><g *ngIf="n.visible" [attr.transform]="'translate('+n.x+','+n.y+')'" class="node" [class.reference]="setup.usingGeographic&&n.id===setup.referenceCity"
+        [attr.role]="setup.usingGeographic&&!n.cloud?'button':null" [attr.tabindex]="setup.usingGeographic&&!n.cloud?0:null"
+        [attr.aria-label]="n.name+' reference coordinates'" (click)="!n.cloud&&selectReference(n.id)"
+        (keydown.enter)="!n.cloud&&selectReference(n.id)" (keydown.space)="$event.preventDefault();!n.cloud&&selectReference(n.id)">
+        <title>{{n.name}} · {{n.cloud?'Cloud · no device access circle':'Fog · '+n.name+' node coordinates'}}</title>
+        <rect x="-4" y="-4" width="8" height="8" [class.cloud]="n.cloud" [class.fog]="!n.cloud"/>
+        <text y="19" text-anchor="middle">{{n.name}}{{n.cloud?' · Cloud':''}}</text>
+        <text *ngIf="n.devices&&(view!=='network'||n.id!==plan.originId)" y="40" text-anchor="middle" class="count">{{n.devices}} starting here</text>
+      </g></ng-container>
+      <g *ngFor="let m of markers" [attr.transform]="'translate('+m.x+','+m.y+')'" class="waypoint">
+        <circle r="4" [class.start]="m.start" [class.end]="m.end"/><text x="8" y="-10">{{m.label}}{{m.start&&m.end?' · start / finish':m.start?' · start':m.end?' · finish':''}}</text>
+      </g>
+      <text x="865" y="28" text-anchor="end" class="north">N ↑</text>
+      <g transform="translate(28,424)" class="scale"><path [attr.d]="'M0 -5V0H'+scalePixels+'V-5'"/><text y="-12">{{scaleLabel}}</text></g>
+    </svg>
+    <div class="empty" *ngIf="!plan.valid">Complete a valid route to preview its path and coverage.</div>
+  </div>
+  <div class="legend"><span><i class="line"></i> Planned route →</span><span><i class="area"></i> Fog coverage</span><span><i class="gap"></i> Outside fog coverage</span><span><i class="cloud-key"></i> Cloud</span></div>
+  <p class="map-help">{{visibleNodeCount}} / 10 node centres in view · Drag to pan · + / − to zoom · <ng-container *ngIf="setup.usingGeographic">Click a city to select its reference · </ng-container>Approximate scale.</p>
+  <p class="notice" *ngIf="plan.valid&&plan.radius===null">Enter a valid fog access radius (1–100 km) to check coverage.</p>
+  <p class="coverage-result" *ngIf="plan.valid&&plan.radius!==null" aria-live="polite">Fog areas along the route: {{coveredNames||'none'}}. <span *ngIf="plan.gapMetres>1">Dashed sections are outside all fog coverage circles.</span></p>
+  <p class="notice" *ngIf="tooShort">One {{setup.routeEnd==='repeat'?'loop':'route'}} needs about {{plan.minutes | number:'1.1-1'}} min; movement is set to {{setup.config.minutes}} min. The full route will not finish within that duration.</p>
+  <details *ngIf="plan.valid"><summary>Route legs & arrival estimates</summary>
+    <div class="table-scroll"><table><thead><tr><th>Leg</th><th>Distance</th><th>Arrival after departure</th><th>Outside fog areas</th></tr></thead><tbody><tr *ngFor="let leg of plan.legs"><td>{{leg.label}}</td><td>≈ {{leg.metres/1000 | number:'1.2-2'}} km</td><td>{{leg.arrivalMinutes!==null?'≈ '+(leg.arrivalMinutes | number:'1.1-1')+' min':'—'}}</td><td>{{plan.radius!==null?'≈ '+(leg.gapMetres/1000 | number:'1.2-2')+' km':'—'}}</td></tr></tbody></table></div>
+  </details>
+  <p class="footnote">Coverage is geometric eligibility, not a guaranteed connection or handover. Travel estimates use the configured speed and exclude startup and task draining. Lines show simulated movement between coordinates, not road routes.</p>
+</section>

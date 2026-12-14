@@ -48,6 +48,7 @@ public class Sensor extends DeferredEvent {
             this.device.generatedData += so.size;
             Device.totalGeneratedSize += so.size;
             this.device.messageCount++;
+            this.device.dataGenerated(so, Timed.getFireCount());
         } else {
             try {
                 System.err.println("ERROR in Sensor.java: Saving data into the local repository is unsuccessful.");

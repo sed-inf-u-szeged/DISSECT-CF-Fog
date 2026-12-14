@@ -11,9 +11,11 @@ const {
 const path = require('path');
 let mobilityRunDirectory = process.env.DISSECT_MOBILITY_RUN_DIR?.trim();
 const sqlite3 = mobilityRunDirectory || process.env.DISSECT_MOBILITY_CONFIGURE === '1' ? null : require('sqlite3').verbose();
-const { readMobilityRun } = require('./mobility-results');
+const { MobilityResultLoader } = require('./mobility-result-loader');
 const { MobilityJob } = require('./mobility-job');
-const { Worker } = require('node:worker_threads');
+const { CapacityControlLoader } = require('./capacity-control-loader');
+const capacityLoader = new CapacityControlLoader();
+
 const configureMobility = process.env.DISSECT_MOBILITY_CONFIGURE === '1';
 
 let win;
@@ -31,19 +33,26 @@ const mobilityJob = new MobilityJob({
     if (!value.active && closeAfterMobilityRun && win && !win.isDestroyed()) win.close();
   },
   onLive: value => send('mobility-live-updated', value),
-  onComplete: (directory, stillCurrent, verifyNodeLoad) => new Promise((resolve, reject) => {
-    const worker = new Worker(path.join(__dirname, 'mobility-result-worker.js'), {workerData: directory});
-    let delivered = false;
-    worker.once('message', message => {
-      delivered = true;
-      if (message.error) { reject(new Error(message.error)); return; }
-      try { verifyNodeLoad(message.run.nodeLoad); } catch (error) { reject(error); return; }
-      if (stillCurrent()) { mobilityRunDirectory = directory; send('mobility-updated', message.run); }
-      resolve();
-    });
-    worker.once('error', reject);
-    worker.once('exit', code => { if (!delivered) reject(new Error('Result reader exited: ' + code)); });
-  })
+  onComplete: async (directory, stillCurrent, verifyNodeLoad) => {
+    await loadMobilityResults(directory, {stillCurrent, verifyNodeLoad});
+    if (stillCurrent()) mobilityRunDirectory = directory;
+  }
+});
+const resultLoader = new MobilityResultLoader({send, log: (stage, detail) => {
+  console.log('[MOBILITY_RESULT_LOAD]', new Date().toISOString(), stage, JSON.stringify(detail));
+}});
+ipcMain.on('mobility-result-ack', (event, value) => {
+  if (trusted(event) && value && typeof value === 'object') resultLoader.acknowledge(value);
+});
+async function loadMobilityResults(directory, options = {}) {
+  const previous = capacityLoader.directory;
+  capacityLoader.reset(directory);
+  try { return await resultLoader.load(directory, options); }
+  catch (error) { capacityLoader.reset(previous); throw error; }
+}
+ipcMain.handle('read-node-control', (event, request) => {
+  if (!trusted(event)) throw new Error('Unknown UI');
+  return capacityLoader.query(request);
 });
 function trusted(event) { return win && event.sender === win.webContents; }
 ipcMain.handle('get-mobility-job', event => {
@@ -53,6 +62,7 @@ ipcMain.handle('get-mobility-job', event => {
 ipcMain.handle('start-mobility-job', (event, request) => {
   if (!trusted(event)) throw new Error('Unknown UI');
   if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+  if (resultLoader.active) throw new Error('Wait for saved results to finish opening');
   return mobilityJob.start(request);
 });
 ipcMain.handle('cancel-mobility-job', event => trusted(event) && mobilityJob.cancel());
@@ -70,6 +80,7 @@ const selectedDatabasePath = configuredDatabasePath
 ipcMain.handle('open-mobility-run', async (event) => {
   if (!win || event.sender !== win.webContents) return false;
   if (mobilityJob.active) throw new Error('Finish or cancel the active mobility run first');
+  if (resultLoader.active) return false;
   const selection = await dialog.showOpenDialog(win, {
     title: 'Open a completed mobility run',
     defaultPath: mobilityRunDirectory || simulationResultsPath,
@@ -78,13 +89,12 @@ ipcMain.handle('open-mobility-run', async (event) => {
   if (selection.canceled || selection.filePaths.length !== 1) return false;
   try {
     const directory = selection.filePaths[0];
-    const run = readMobilityRun(directory);
+    await loadMobilityResults(directory);
     mobilityRunDirectory = directory;
     if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
-    win.webContents.send('mobility-updated', run);
     return true;
   } catch (error) {
-    win.webContents.send('data-error', 'Mobility: ' + error.message);
+    send('data-error', 'Mobility: ' + error.message);
     return false;
   }
 });
@@ -103,18 +113,24 @@ const createWindow = () => {
     autoHideMenuBar: true
   });
 
+  win.webContents.on('render-process-gone', (_event, details) => {
+    console.error('[MOBILITY_RENDERER_EXIT]', JSON.stringify(details));
+    resultLoader.cancel();
+    capacityLoader.reset();
+  });
+
   win.loadFile(
     path.join(__dirname, 'dist/dissect-cf-predictor-ui/index.html')
   );
 
-  win.webContents.once('did-finish-load', () => {
+  win.webContents.once('did-finish-load', async () => {
     lastSentData = '';
     if (mobilityJob.active) return;
     if (mobilityRunDirectory) {
       try {
-        win.webContents.send('mobility-updated', readMobilityRun(mobilityRunDirectory));
+        await loadMobilityResults(mobilityRunDirectory);
       } catch (error) {
-        win.webContents.send('data-error', 'Mobility: ' + error.message);
+        send('data-error', 'Mobility: ' + error.message);
       }
       return;
     }
@@ -128,6 +144,8 @@ const createWindow = () => {
 
   win.on('closed', () => {
     win = null;
+    resultLoader.cancel();
+    capacityLoader.reset();
     if (refreshTimer) {
       clearInterval(refreshTimer);
       refreshTimer = null;

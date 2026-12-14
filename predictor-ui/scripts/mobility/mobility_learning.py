@@ -69,10 +69,20 @@ def load_windows(directory):
 def fit_scaler(train):
     require(all(r['split']=='train' for r in train['records']), 'Scaler may only fit training records')
     flat = train['x'][:,:,:3].reshape(-1,3)
-    mean, std = flat.mean(axis=0), flat.std(axis=0)
-    std = np.where(std < 1e-8, 1.0, std)
+    require(len(flat) > 0 and np.isfinite(flat).all() and np.isfinite(train['y']).all(),
+            'Invalid training tensors')
+    mean, empirical_std = flat.mean(axis=0), flat.std(axis=0)
+    # A straight, constant-speed training prefix has almost zero speed/axis
+    # variance. Dividing a later turn by that variance amplifies ordinary motion
+    # by 100,000x. Use training-only physical scales, shared across spatial axes.
+    speed_scale = max(float(np.sqrt(np.mean(flat[:,2]**2))), 1.0)
+    spatial_scale = max(float(np.sqrt(np.mean(empirical_std[:2]**2))),
+                        60.0 * speed_scale, 1.0)
+    std = np.array([spatial_scale, spatial_scale, max(empirical_std[2], speed_scale)])
     scale = max(float(np.sqrt(np.mean(train['y']**2))), 1.0)
-    return {'schema_version':1,'fit_split':'train','fit_windows':len(train['x']),
+    return {'schema_version':2,'fit_split':'train','fit_windows':len(train['x']),
+            'scaling_policy':'train_physical_scales_v2',
+            'x_empirical_std':empirical_std.tolist(), 'sample_interval_seconds':60,
             'x_standardized_columns':FEATURES[:3], 'x_mean':mean.tolist(),'x_std':std.tolist(),
             'x_unchanged_columns':FEATURES[3:], 'y_scale_m':scale,
             'y_transform':'divide_by_shared_train_rms_no_centering',
@@ -83,6 +93,8 @@ def transform_x(x, scaler):
     result = np.asarray(x,dtype=np.float64).copy()
     result[:,:,:3] = (result[:,:,:3]-np.asarray(scaler['x_mean']))/np.asarray(scaler['x_std'])
     require(np.isfinite(result).all(), 'Non-finite transformed input')
+    require(np.max(np.abs(result), initial=0) <= np.finfo(np.float32).max,
+            'Transformed input exceeds float32 range')
     return result.astype(np.float32)
 
 

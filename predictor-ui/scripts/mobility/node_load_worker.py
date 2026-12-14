@@ -18,7 +18,7 @@ import time
 def validate_options(models, profile, epochs):
     if not isinstance(models, list) or any(m not in ('LSTM', 'TCN', 'GRU', 'PatchTST') for m in models) or len(set(models)) != len(models):
         raise ValueError('Load models must be distinct LSTM / TCN / GRU / PatchTST choices')
-    if profile not in ('candidate', 'observe'):
+    if profile not in ('candidate', 'observe', 'debug'):
         raise ValueError('Unknown node-load quality profile')
     if type(epochs) is not int or not 1 <= epochs <= 200:
         raise ValueError('Load training epochs must be an integer from 1 to 200')
@@ -34,7 +34,7 @@ def preflight(models):
 
 
 def checked_request(request, length):
-    if request.get('model') not in ('LSTM', 'TCN', 'GRU', 'PatchTST', 'ARIMA', 'LR'):
+    if request.get('model') not in ('LSTM', 'TCN', 'GRU', 'PatchTST', 'ARIMA', 'LR', 'SeasonalNaive32'):
         raise ValueError('Unknown load model')
     for key in ('node', 'version'):
         if not isinstance(request.get(key), str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', request[key]):
@@ -77,7 +77,7 @@ class Worker:
         if op == 'BASELINE':
             from node_load_baselines import predict_baseline
             return predict_baseline(request['model'], values, request['origin_index'])
-        if request['model'] in ('ARIMA', 'LR'):
+        if request['model'] in ('ARIMA', 'LR', 'SeasonalNaive32'):
             raise ValueError('Baseline requires BASELINE operation')
         if op not in ('TRAIN', 'PREDICT'):
             raise ValueError('Unknown operation')

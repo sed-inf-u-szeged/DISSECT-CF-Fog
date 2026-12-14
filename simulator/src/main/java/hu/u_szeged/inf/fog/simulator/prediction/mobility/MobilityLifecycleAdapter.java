@@ -1,5 +1,8 @@
 package hu.u_szeged.inf.fog.simulator.prediction.mobility;
 
+import hu.u_szeged.inf.fog.simulator.prediction.ForecastSnapshot;
+import java.util.OptionalLong;
+
 import hu.u_szeged.inf.fog.simulator.prediction.OnlineTrainingSchedule;
 import hu.u_szeged.inf.fog.simulator.prediction.settings.OnlineTrainingSettings;
 import hu.u_szeged.inf.fog.simulator.prediction.lifecycle.EvaluationMetrics;
@@ -59,6 +62,7 @@ public final class MobilityLifecycleAdapter implements AutoCloseable {
     private Forecast pending;
     private Selection pendingSelection;
     private double[] actual;
+    private double[] previousActual;
     private long now = -1;
     private int observations;
     private int sequence;
@@ -75,6 +79,7 @@ public final class MobilityLifecycleAdapter implements AutoCloseable {
     private boolean failed;
     private Double lastSelectedError;
     private long lastSelectedTarget = -1;
+    private JSONArray lastCandidateEvaluations = new JSONArray();
 
     /** The manager is shared with load prediction; no global reset is performed. */
     public MobilityLifecycleAdapter(LifecycleManager manager, Path output,
@@ -137,6 +142,7 @@ public final class MobilityLifecycleAdapter implements AutoCloseable {
         require(pending == null || pending.target == time, "Unmatched forecast target");
         require(pendingSelection == null || pendingSelection.target == time, "Unmatched selected target");
         now = time;
+        previousActual = actual;
         actual = point;
         observations++;
         forecastAllowed = allowForecast;
@@ -162,6 +168,13 @@ public final class MobilityLifecycleAdapter implements AutoCloseable {
             Version version = versions.get(pending.version);
             double[] errors = new double[METHODS.length];
             for (int i = 0; i < errors.length; i++) { errors[i] = distance(pending.points[i], point); }
+            lastCandidateEvaluations = new JSONArray();
+            for (int i = 0; i < errors.length; i++) {
+                lastCandidateEvaluations.put(new JSONObject().put("model", METHODS[i])
+                        .put("model_version", version.name).put("origin_ms", pending.origin)
+                        .put("target_ms", time).put("actual_latitude_deg", latitude)
+                        .put("actual_longitude_deg", longitude).put("position_error_m", errors[i]));
+            }
             version.source.append(errors);
             version.matched++;
             event("EVALUATION", new JSONObject().put("model_version", version.name)
@@ -208,22 +221,86 @@ public final class MobilityLifecycleAdapter implements AutoCloseable {
 
     public boolean isClosedLoop() { return closedLoop; }
 
+    /** Validated candidates for the separately recorded capacity-input selector. */
+    public java.util.List<ForecastSnapshot> controlCandidates(JSONObject comparison) throws JSONException {
+        require(observationClosed && !failed && !finished, "Candidate read outside completed observation");
+        java.util.List<ForecastSnapshot> result = new java.util.ArrayList<>();
+        if (!forecastAllowed || observations < 9) return result;
+        result.add(controlPoint("HoldPosition", "", actual));
+        double latitude = 2 * actual[0] - previousActual[0], longitude = 2 * actual[1] - previousActual[1];
+        if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) {
+            result.add(controlPoint("ConstantVelocity", "", new double[]{latitude, longitude}));
+        }
+        if (pending != null) result.add(controlPoint("LSTM", pending.version, pending.points[2]));
+        if (comparison != null) {
+            JSONArray forecasts = comparison.getJSONArray("control_forecasts");
+            require(forecasts.length() <= 9, "Too many control candidate versions");
+            for (int i = 0; i < forecasts.length(); i++) {
+                JSONObject p = forecasts.getJSONObject(i);
+                String method = p.getString("model"), version = p.getString("model_version");
+                if ("XGBoost".equals(method)) continue; // Old XGBoost runs remain comparison-only.
+                require(Arrays.asList("IMM/Kalman", "TCN", "GRU", "PatchTST").contains(method)
+                        && version.matches("v[0-9]{4}") && runId.equals(p.getString("run_id"))
+                        && deviceId.equals(p.getString("device_id")) && p.getLong("origin_ms") == now
+                        && p.getLong("target_ms") == now + STEP, "Control candidate identity or time differs");
+                result.add(controlPoint(method, version, point(p.getDouble("predicted_latitude_deg"),
+                        p.getDouble("predicted_longitude_deg"))));
+            }
+        }
+        return result;
+    }
+
+    private ForecastSnapshot controlPoint(String method, String version, double[] predicted) {
+        return ForecastSnapshot.position(runId, deviceId, method, version, feature + ":control:" + method + ":" + version,
+                now, now + STEP, new ForecastSnapshot.Point(actual[0], actual[1]),
+                new ForecastSnapshot.Point(predicted[0], predicted[1]));
+    }
+
+    /**
+     * Read on the simulation thread, after endObservation. Uses the exact selected
+     * point, never the shadow candidate, preview dropdown or a new inference call.
+     */
+    public ForecastSnapshot selectedForecast() {
+        OptionalLong time = now < 0 ? OptionalLong.empty() : OptionalLong.of(now);
+        ForecastSnapshot.Status status = failed ? ForecastSnapshot.Status.FAILED
+                : finished ? ForecastSnapshot.Status.SAMPLING_ENDED
+                : now < 0 ? ForecastSnapshot.Status.NOT_OBSERVED
+                : !observationClosed ? ForecastSnapshot.Status.UPDATING
+                : !forecastAllowed ? ForecastSnapshot.Status.SAMPLING_ENDED
+                : pendingSelection == null ? ForecastSnapshot.Status.WARMING_UP : ForecastSnapshot.Status.AVAILABLE;
+        if (status != ForecastSnapshot.Status.AVAILABLE) {
+            return ForecastSnapshot.unavailable(ForecastSnapshot.Kind.POSITION, runId, deviceId, status, time);
+        }
+        Selection value = pendingSelection;
+        return ForecastSnapshot.position(runId, deviceId, value.model, value.version,
+                value.model.equals("LSTM") ? feature + ":LSTM:" + value.version : baseline,
+                value.origin, value.target, new ForecastSnapshot.Point(actual[0], actual[1]),
+                new ForecastSnapshot.Point(value.point[0], value.point[1]));
+    }
+
     /** Read-only live display, containing only observations and decisions already made. */
     public JSONObject preview() throws JSONException {
         JSONObject result = new JSONObject().put("serving", current != null
                 && current.predictor.equals(manager.getActivePredictorName(feature)) ? "LSTM" : "HoldPosition")
+                .put("serving_version", current != null && current.predictor.equals(manager.getActivePredictorName(feature)) ? current.name : "")
                 .put("candidate", current == null ? "" : current.name)
                 .put("state", current == null ? "COLLECTING" : current.coordinator.getState().name())
                 .put("matched", current == null ? 0 : current.matched)
                 .put("promotions", promotions).put("fallbacks", fallbacks)
                 .put("error_m", lastSelectedError == null ? JSONObject.NULL : lastSelectedError)
                 .put("error_target_ms", lastSelectedTarget)
+                .put("evaluations", new JSONArray(lastCandidateEvaluations.toString()))
                 .put("observations", observations).put("available_windows", Math.max(0, observations - 9))
                 .put("required_windows", trainingWindow);
         if (pendingSelection != null) {
             result.put("forecast", new JSONObject().put("model", pendingSelection.model)
                     .put("origin_ms", pendingSelection.origin).put("target_ms", pendingSelection.target)
                     .put("latitude", pendingSelection.point[0]).put("longitude", pendingSelection.point[1]));
+        }
+        if (pending != null) {
+            result.put("candidate_forecast", new JSONObject().put("model", "LSTM")
+                    .put("origin_ms", pending.origin).put("target_ms", pending.target)
+                    .put("latitude", pending.points[2][0]).put("longitude", pending.points[2][1]));
         }
         return result;
     }

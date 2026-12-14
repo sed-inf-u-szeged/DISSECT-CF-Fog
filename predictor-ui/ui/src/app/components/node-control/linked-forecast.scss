@@ -1,0 +1,29 @@
+.linked-forecast h3 { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 0; font-size: 14px; color: #edf0f5; }
+.linked-forecast h3 strong, .linked-charts h3 { color: #ffd174; }
+.forecast-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 8px 0; }
+.forecast-tools select, .forecast-tools button { font: inherit; padding: 4px 7px; }
+.enlarge { margin-left: auto; }
+.forecast-caption { margin: 3px 0; }
+.forecast-evidence { margin-top: 7px; }
+.forecast-evidence dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; }
+.forecast-evidence dd { margin: 0; }
+.linked-forecast .decision-navigation { margin: 7px 0; gap: 8px; }
+.model-preparation { margin-top: 12px; padding-top: 10px; border-top: 1px solid #ffffff20; }
+.progress-board h3 { color: #ffd174; font-size: 13px; margin-bottom: 5px; }
+.decision-flow { margin-bottom: 14px; padding: 0 0 12px; border-bottom: 1px solid #ffffff20; }
+.decision-flow h3 { margin: 0 0 9px; color: #ffd174; font-size: 13px; }
+.decision-flow h3 small { font-weight: normal; margin-left: 6px; }
+.decision-stages { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,190px),1fr)); gap: 12px; }
+.decision-stages h4 { margin: 0 0 4px; font-size: 12px; color: #b6becc; font-weight: normal; }
+.decision-stages small { display: block; margin-top: 3px; }
+.decision-flow table { width: auto; max-width: 100%; }
+.decision-predictions span, .decision-predictions small, .decision-predictions summary, .model-stage span { color: #c1c8d3; font-size: 12px; }
+.decision-predictions details { margin-top: 6px; }
+.decision-predictions .arrival-inputs { display: grid; max-height: 5rem; overflow: auto; gap: 2px; padding-left: 6px; border-left: 2px solid #ffffff20; }
+.model-stage { margin-top: 7px; }
+.model-stage span { display: block; margin: 3px 0; }
+.model-stage progress { display: block; width: 100%; height: 7px; accent-color: #9cadf5; }
+
+.decision-reasons { block-size:min(28vh,17rem); overflow:auto; scrollbar-gutter:stable; }
+.decision-stages > div { min-height:5.8em; }
+.allocation-note { min-height:1.75em; display:flow-root; }

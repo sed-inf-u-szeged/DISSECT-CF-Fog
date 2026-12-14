@@ -1,27 +1,27 @@
 /*
  *  ========================================================================
- *  DIScrete event baSed Energy Consumption simulaTor 
- *    					             for Clouds and Federations (DISSECT-CF)
+ *  DIScrete event baSed Energy Consumption simulaTor
+ *                             for Clouds and Federations (DISSECT-CF)
  *  ========================================================================
- *  
+ *
  *  This file is part of DISSECT-CF.
- *  
+ *
  *  DISSECT-CF is free software: you can redistribute it and/or modify it
  *  under the terms of the GNU Lesser General Public License as published by
  *  the Free Software Foundation, either version 3 of the License, or (at
  *  your option) any later version.
- *  
+ *
  *  DISSECT-CF is distributed in the hope that it will be useful, but
  *  WITHOUT ANY WARRANTY; without even the implied warranty of
  *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser
  *  General Public License for more details.
- *  
+ *
  *  You should have received a copy of the GNU Lesser General Public License
  *  along with DISSECT-CF.  If not, see <http://www.gnu.org/licenses/>.
- *  
+ *
  *  (C) Copyright 2015, Vincenzo De Maio (vincenzo@dps.uibk.ac.at)
  *  (C) Copyright 2014, Gabor Kecskemeti (gkecskem@dps.uibk.ac.at,
- *   									  kecskemeti.gabor@sztaki.mta.hu)
+ *                                    kecskemeti.gabor@sztaki.mta.hu)
  */
 
 package hu.mta.sztaki.lpds.cloud.simulator.iaas.resourcemodel;
@@ -31,27 +31,27 @@ import java.util.function.BooleanSupplier;
 
 /**
  * This class is part of the unified resource consumption model of DISSECT-CF.
- * 
+ *
  * The instances of this class represent an individual resource consumption in
  * the system. The visibility of the class and its members are defined so the
  * compiler does not need to generate access methods for the members thus
  * allowing fast and prompt changes in its contents.
- * 
+ *
  * Upon setting up the consumption, every instance is registered at the provider
  * and the consumer resource spreaders. Once the consumption is completed these
  * registrations should be dropped.
- * 
+ *
  * WARNING this is an internal representation of the consumption. This class is
  * not supposed to be used outside the context of the Unified resource
  * consumption model of DISSECT-CF. Instead, one should use:
  * VirtualMachine.newComputeTask(), NetworkNode.initTransfer() and similar
  * functions.
- * 
+ *
  * @author "Vincenzo De Maio, Distributed and Parallel Systems Group, University
  *         of Innsbruck (c) 2015"
  * @author "Gabor Kecskemeti, Distributed and Parallel Systems Group, University
  *         of Innsbruck (c) 2013"
- * 
+ *
  */
 public class ResourceConsumption {
 
@@ -77,10 +77,10 @@ public class ResourceConsumption {
 	 * This interface allows its implementors to get notified when a consumption
 	 * completes. Note: the objects will only receive a single call on the below
 	 * interfaces depending on the outcome of the resource consumption's execution.
-	 * 
+	 *
 	 * @author "Gabor Kecskemeti, Distributed and Parallel Systems Group, University
 	 *         of Innsbruck (c) 2013"
-	 * 
+	 *
 	 */
 	public interface ConsumptionEvent {
 		/**
@@ -99,7 +99,7 @@ public class ResourceConsumption {
 
 	/**
 	 * The currently processing entities (e.g., a network buffer)
-	 * 
+	 *
 	 * <i>NOTE:</i> as this consumption is generic, it is actually the
 	 * provider/consumer pair that determines what is the unit of this field
 	 */
@@ -128,9 +128,9 @@ public class ResourceConsumption {
 	/**
 	 * The processing limit at the particular moment of time (this is set by the
 	 * scheduler)
-	 * 
+	 *
 	 * This limit is derived from the provider/consumerLimits.
-	 * 
+	 *
 	 * <i>WARNING:</i> this is necessary for the internal behavior of
 	 * MaxMinFairSpreader
 	 */
@@ -147,14 +147,14 @@ public class ResourceConsumption {
 	private long completionDistance;
 	/**
 	 * The processing limit imposed because of the provider
-	 * 
+	 *
 	 * <i>WARNING:</i> this is necessary for the internal behavior of
 	 * MaxMinFairSpreader
 	 */
 	double providerLimit;
 	/**
 	 * the processing limit imposed because of the consumer
-	 * 
+	 *
 	 * <i>WARNING:</i> this is necessary for the internal behavior of
 	 * MaxMinFairSpreader
 	 */
@@ -163,7 +163,7 @@ public class ResourceConsumption {
 	 * the amount of processing that can be surely done by both the provider and the
 	 * consumer. This is a temporary variable used by the MaxMinFairSpreader to
 	 * determine the provider/consumerLimits.
-	 * 
+	 *
 	 * <i>WARNING:</i> this is necessary for the internal behavior of
 	 * MaxMinFairSpreader
 	 */
@@ -172,7 +172,7 @@ public class ResourceConsumption {
 	 * A helper field to show if the particular resource consumption still
 	 * participates in the scheduling process or if it has already finalized its
 	 * realLimit value.
-	 * 
+	 *
 	 * <i>WARNING:</i> this is necessary for the internal behavior of
 	 * MaxMinFairSpreader
 	 */
@@ -180,7 +180,7 @@ public class ResourceConsumption {
 	/**
 	 * A helper field to show if the consumer/providerLimit fields are under update
 	 * by MaxMinFairSpreader.assignProcessingPower()
-	 * 
+	 *
 	 * <i>WARNING:</i> this is necessary for the internal behavior of
 	 * MaxMinFairSpreader
 	 */
@@ -200,7 +200,7 @@ public class ResourceConsumption {
 
 	/**
 	 * The consumer which receives the resources of this consumption.
-	 * 
+	 *
 	 * If null, then the consumer must be set before proper operation of the
 	 * consumption. As this can be null the resource consumption objects could be
 	 * created in multiple phases allowing to first determine the amount of
@@ -209,7 +209,7 @@ public class ResourceConsumption {
 	private ResourceSpreader consumer;
 	/**
 	 * The provider which offers the resources for this consumption.
-	 * 
+	 *
 	 * If null, then the provider must be set before proper operation of the
 	 * consumption. As this can be null the resource consumption objects could be
 	 * created in multiple phases allowing to first determine the amount of
@@ -234,7 +234,7 @@ public class ResourceConsumption {
 	/**
 	 * This constructor describes the basic properties of an individual resource
 	 * consumption.
-	 * 
+	 *
 	 * @param total    The amount of processing to be done during the lifetime of
 	 *                 the just created object
 	 * @param limit    the maximum amount of processing allowable for this
@@ -275,7 +275,7 @@ public class ResourceConsumption {
 	 * become the minimum of the provider's/consumer's per tick processing power) of
 	 * this consumption. All values that depend on hard limit (the real and
 	 * processing limits) are also updated.
-	 * 
+	 *
 	 * This function can be called even if the provider/consumer is not set yet in
 	 * that case the processing limit for the non-set spreader will be unlimited.
 	 */
@@ -294,12 +294,12 @@ public class ResourceConsumption {
 	 * Initiates the processing of a resource consumption. By calling this function
 	 * the resource consumption object will be participating in the unified resource
 	 * sharing mechanism's scheduling and spreading operations.
-	 * 
+	 *
 	 * Before the registration actually happens, it updates the hard limit of the
 	 * consumption so the spreaders could now operate using its values.
-	 * 
+	 *
 	 * <i>NOTE:</i> this function is also used for resuming a suspended consumption
-	 * 
+	 *
 	 * @return
 	 *         <ul>
 	 *         <li><i>true</i> if the registration was successful
@@ -327,7 +327,7 @@ public class ResourceConsumption {
 	/**
 	 * Returns the amount of processing still remaining in this resource
 	 * consumption.
-	 * 
+	 *
 	 * @return the remaining processing
 	 */
 	public double getUnProcessed() {
@@ -364,7 +364,7 @@ public class ResourceConsumption {
 	/**
 	 * Allows to set a provider for the consumption if the consumption is not yet
 	 * under way.
-	 * 
+	 *
 	 * @param provider the provider to be used for offering the resources for the
 	 *                 consumption
 	 */
@@ -380,7 +380,7 @@ public class ResourceConsumption {
 	/**
 	 * Allows to set a consumer for the consumption if the consumption is not yet
 	 * under way.
-	 * 
+	 *
 	 * @param consumer the consumer to be used for utilizing the resources received
 	 *                 through this resource consumption object.
 	 */
@@ -405,15 +405,15 @@ public class ResourceConsumption {
 	 * This function simulates how the provider offers the resources for its
 	 * consumer. The offered resources are put in the underprocessing field from the
 	 * toBeprocessed.
-	 * 
+	 *
 	 * If the processing is really close to completion (determined by using
 	 * halfreallimit), then this function cheats a bit and offers the resources for
 	 * the last remaining processable consumption. This is actually ensuring that we
 	 * don't need to simulate sub-tick processing operations.
-	 * 
+	 *
 	 * <i>WARNING:</i> this is necessary for the internal behavior of
 	 * MaxMinFairSpreader
-	 * 
+	 *
 	 * @param ticksPassed the number of ticks to be simulated (i.e. how many times
 	 *                    we should multiply realLimit) before offering the
 	 *                    resources to the underprocessing field.
@@ -444,15 +444,15 @@ public class ResourceConsumption {
 	/**
 	 * This function simulates how the consumer utilizes the resources from its
 	 * provider. The utilized resources are used from the underprocessing field.
-	 * 
+	 *
 	 * If the processing is really close to completion (determined by calculating
 	 * the completion distance), then this function cheats a bit and utilizes the
 	 * resources for the last remaining underprocessing. This is actually ensuring
 	 * that we don't need to simulate sub-tick processing operations.
-	 * 
+	 *
 	 * <i>WARNING:</i> this is necessary for the internal behavior of
 	 * MaxMinFairSpreader
-	 * 
+	 *
 	 * @param ticksPassed the number of ticks to be simulated (i.e. how many times
 	 *                    we should multiply realLimit) before utilizing the
 	 *                    resources from the underprocessing field.
@@ -468,12 +468,19 @@ public class ResourceConsumption {
 		if (underProcessing > 0) {
 			final double possibleProcessing = ticksPassed * realLimit;
 			processed = Math.min(possibleProcessing,underProcessing);
+			// Provider-only meter reads can accumulate the final half-tick in
+			// a different floating-point order from the consumer's subtraction.
+			// Reconcile that rounding only after the provider has finished;
+			// genuine buffered work above this arithmetic tolerance must remain.
+			final double completionRounding = Math.ulp(underProcessing) + Math.ulp(processed);
 			underProcessing -= processed;
 			calcCompletionDistance();
-			if (completionDistance == 0) {
+			if (completionDistance == 0 || (toBeProcessed == 0
+					&& underProcessing - halfRealLimit <= completionRounding)) {
 				// ensure that tobeprocessed is 0!
 				processed += underProcessing;
 				underProcessing = 0;
+				completionDistance = 0;
 				return -processed;
 			}
 		}
@@ -483,7 +490,7 @@ public class ResourceConsumption {
 	/**
 	 * Determines the amount of processing for which no resources were offered from
 	 * the provider so far.
-	 * 
+	 *
 	 * @return the tobeprocessed value
 	 */
 	public double getToBeProcessed() {
@@ -493,7 +500,7 @@ public class ResourceConsumption {
 	/**
 	 * Determines the amount of resources already offered by the provider but not
 	 * yet used by the consumer.
-	 * 
+	 *
 	 * @return the underprocessing value
 	 */
 	public double getUnderProcessing() {
@@ -529,7 +536,7 @@ public class ResourceConsumption {
 
 	/**
 	 * Queries the consumer associated with this resource consumption.
-	 * 
+	 *
 	 * @return the consumer which will utilize the resources received through this
 	 *         consumption object
 	 */
@@ -539,7 +546,7 @@ public class ResourceConsumption {
 
 	/**
 	 * Queries the provider associated with this resource consumption.
-	 * 
+	 *
 	 * @return the provider which will offer the resources for this particular
 	 *         resource consumption object.
 	 */
@@ -551,7 +558,7 @@ public class ResourceConsumption {
 	 * Simultaneously updates the real limit (the instantaneous processing limit
 	 * determined by the low level scheduler of the unified resource sharing model
 	 * of DISSECT-CF) value as well as the halfreallimit field.
-	 * 
+	 *
 	 * @param rL the value to be set as real limit
 	 */
 	private void setRealLimit(final double rL) {
@@ -562,14 +569,14 @@ public class ResourceConsumption {
 	/**
 	 * Sets the real limit based on the scheduler set provider and consumer limits
 	 * (the smaller is used as real).
-	 * 
+	 *
 	 * Updates the completion distance if instructed.
-	 * 
+	 *
 	 * @param updateCD <i>true</i> tells the system to update the completion
 	 *                 distance alongside the real limit setup. This more frequent
 	 *                 update on the real limit than the completion distance is
 	 *                 calculated.
-	 * 
+	 *
 	 *                 <i>IMPORTANT:</i> if set to false then it is expected that
 	 *                 the scheduler will call the updateRealLimit at least once
 	 *                 more with a true parameter. Failing to do so the consumption
@@ -592,7 +599,7 @@ public class ResourceConsumption {
 
 	/**
 	 * Determines the dirtying rate of this process in a single tick
-	 * 
+	 *
 	 * @return the current dirtying rate
 	 */
 	public double getMemDirtyingRate() {
@@ -601,12 +608,12 @@ public class ResourceConsumption {
 
 	/**
 	 * Sets the dirtying rate for this RC.
-	 * 
+	 *
 	 * <p>
 	 * <i>Note</i>, the value set here only considered just before a live migration
 	 * round, if it changes during a particular round, the last set dirtying rate
 	 * will be used by the VM.
-	 * 
+	 *
 	 * @param memDirtyingRate
 	 */
 	public void setMemDirtyingRate(double memDirtyingRate) {
@@ -617,7 +624,7 @@ public class ResourceConsumption {
 
 	/**
 	 * The amount of memory used by the task
-	 * 
+	 *
 	 * @return
 	 */
 	public long getMemSize() {
@@ -630,7 +637,7 @@ public class ResourceConsumption {
 	 * <i>Note</i>, the value set here only considered just before a live migration
 	 * round, if it changes during a particular round, the last set size will be
 	 * used by the VM.
-	 * 
+	 *
 	 * @param newMemSize
 	 */
 	public void setMemSize(long newMemSize) {
@@ -641,7 +648,7 @@ public class ResourceConsumption {
 	 * Provides a nice formatted output of the resource consumption showing how much
 	 * processing is under way, how much is still held back and what is the current
 	 * real limit set by the scheduler.
-	 * 
+	 *
 	 * Intended for debugging and tracing outputs.
 	 */
 	@Override
@@ -652,7 +659,7 @@ public class ResourceConsumption {
 	/**
 	 * Determines if the object is registered and resources are used because of this
 	 * consumption object
-	 * 
+	 *
 	 * @return <i>true</i> if the object is registered.
 	 */
 	public boolean isRegistered() {
@@ -661,7 +668,7 @@ public class ResourceConsumption {
 
 	/**
 	 * Allows querying whether this resource consumption was cancelled or not
-	 * 
+	 *
 	 * @return <i>false</i> if the resource consumption was cancelled, and it can no
 	 *         longer be registered within the unified resource sharing model of the
 	 *         simulator.
@@ -672,7 +679,7 @@ public class ResourceConsumption {
 
 	/**
 	 * Determines the hard processing limit for this resource consumption.
-	 * 
+	 *
 	 * @return the hard limit
 	 */
 	public double getHardLimit() {
@@ -681,7 +688,7 @@ public class ResourceConsumption {
 
 	/**
 	 * Sends out the completion event to the listener
-	 * 
+	 *
 	 * @return false if the event was not sent
 	 */
 	boolean fireCompleteEvent() {
@@ -690,7 +697,7 @@ public class ResourceConsumption {
 
 	/**
 	 * Sends out the cancellation event to the listener
-	 * 
+	 *
 	 * @return false if the event was not sent
 	 */
 	void fireCancelEvent() {

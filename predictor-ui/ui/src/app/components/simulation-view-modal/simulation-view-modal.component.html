@@ -5,7 +5,7 @@
     </select>
   </label>
   <label class="speed-picker">Step (ms)
-    <input type="number" min="100" max="60000" step="100" formControlName="speed" (change)="stop()" aria-label="Playback interval in milliseconds">
+    <input type="number" min="100" max="60000" step="100" formControlName="speed" (change)="stop()" aria-label="Playback interval in milliseconds"><small>100–60,000 ms · increments of 100 ms</small>
   </label>
   <div class="playback-controls">
     <button type="button" (click)="goTo(currentPredictionIndex - 1)" [disabled]="!frames.length || currentPredictionIndex === 0" aria-label="Previous frame">‹</button>

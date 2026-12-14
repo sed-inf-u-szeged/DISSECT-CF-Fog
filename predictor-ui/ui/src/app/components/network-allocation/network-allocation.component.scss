@@ -1,0 +1,25 @@
+:host { display: block; min-width: 0; }
+.network-allocation { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid #ffffff20; }
+header, header > div, dl { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; }
+header { gap: 6px 24px; }
+h2 { margin: 0; color: var(--color-primary,#ffd174); font-size: 15px; }
+header span, dd { font-weight: 600; }
+small, dt, p { color: #bac2ce; font-size: 11px; }
+dl { gap: 5px 16px; margin: 0; }
+dl div { display: flex; gap: 5px; align-items: baseline; }
+dd { margin: 0; }
+meter { align-self: center; width: 7rem; height: 7px; accent-color: #ffd174; }
+meter::-webkit-meter-optimum-value { background: #e6ba69; }
+.city-grid { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(112px,1fr); overflow-x: auto; padding: 3px; gap: 4px; margin-top: 8px; }
+button { min-width: 0; padding: 5px 8px; text-align: left; font: inherit; color: inherit; cursor: pointer;
+  background: #ffffff04; border: 0; border-radius: 2px; border-bottom: 2px solid transparent; }
+button:hover { background: #ffffff0c; }
+button[aria-pressed=true] { border-bottom-color: #ffd174; background: #ffd1740c; }
+button:focus-visible { outline: 2px solid #ffd174; outline-offset: 1px; }
+button strong, button b, button small { display: block; }
+button strong { overflow-wrap: anywhere; }
+button b { font-size: 13px; font-variant-numeric: tabular-nums; margin: 2px 0; }
+p { margin: 6px 0 0; }
+
+header { font-variant-numeric: tabular-nums; }
+button .held-memory { min-height:1.2em; }

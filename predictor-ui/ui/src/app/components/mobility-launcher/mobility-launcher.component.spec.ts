@@ -1,3 +1,4 @@
+import {SimulationSetup} from '../../shared/simulation-setup';
 import {mapDevices,mapProjection} from '../../shared/mobility-map';
 import {ReplaySubject, Subject} from 'rxjs';
 import {MobilityLauncherComponent} from './mobility-launcher.component';
@@ -14,6 +15,18 @@ describe('Mobility launcher',()=>{
     }} as ElectronService);
   });
   afterEach(()=>component.ngOnDestroy());
+  it('starts the validated setup once and forwards its route unchanged',async()=>{
+    const setup=new SimulationSetup();setup.strategy='nomadic';setup.routeEnd='repeat';
+    setup.config.workers=4;setup.config.devices=15;
+    const config=setup.buildConfig();await component.run(config);await component.run(config);
+    expect(starts.length).toBe(1);expect(starts[0].config).toEqual(config);
+    expect(starts[0].config.repeatRoute).toBeTrue();expect(component.state.active).toBeTrue();
+  });
+  it('shows launch failures and releases the submit lock for a retry',async()=>{
+    component=new MobilityLauncherComponent({startMobilityJob:async()=>{throw Error('Runtime unavailable');}} as unknown as ElectronService);
+    const setup=new SimulationSetup();setup.strategy='random-walk';await component.run(setup.buildConfig());
+    expect(component.error).toContain('Runtime unavailable');expect(component.submitting).toBeFalse();
+  });
   it('holds a shared historical time while new device frames arrive, then follows latest on request',()=>{
     const frame=(time:number,device=0):MobilityLiveEvent=>({type:'FRAME',device_id:device,time_ms:time,latitude:0,longitude:time/1e7,sampled:true});
     component.receiveEvents([{type:'META',device_count:2,expected_observations:5,nodes:[{name:'west',latitude:0,longitude:0,radius:1000}]},frame(60000),frame(90000,1),frame(120000)]);
@@ -31,13 +44,6 @@ describe('Mobility launcher',()=>{
     component.seekTime(0);component.receiveEvents([frame,{...frame,sequence:3,time_ms:120000}]);
     expect(component.observed).toBe(2);expect(component.latestTime).toBe(120000);expect(component.replayTime).toBe(0);
   });
-  it('requires a strategy and passes explicit nomadic waypoints',async()=>{
-    await component.run();expect(starts.length).toBe(0);
-    component.strategy='nomadic';component.waypointsText='0,0\n1600,0\n0,0';component.config.repeatRoute=true;
-    await component.run();expect(starts[0].config.strategy).toBe('nomadic');
-    expect(starts[0].config.waypoints).toEqual([[0,0],[1600,0],[0,0]]);
-    expect(starts[0].config.repeatRoute).toBeTrue();
-  });
   it('ignores overlapping samples and never draws a stale forecast',()=>{
     component.receiveEvents([{type:'META',device_count:1,expected_observations:2,nodes:[{name:'west',latitude:0,longitude:0,radius:1000}]}]);
     const row:MobilityLiveEvent={type:'FRAME',device_id:0,time_ms:60000,latitude:0,longitude:0,sampled:true,
@@ -46,13 +52,6 @@ describe('Mobility launcher',()=>{
     component.receiveEvents([row,row]);expect(component.observed).toBe(1);expect(component.mapForecast).toBeDefined();
     component.receiveEvents([{...row,time_ms:120000}]);
     expect(component.observed).toBe(2);expect(component.mapForecast).toBeUndefined();
-  });
-  it('sends only enabled comparison models while allowing the legacy run',async()=>{
-    component.strategy='random-walk'; component.modelEnabled['XGBoost']=false;
-    await component.run(); expect(starts[0].config.models).toEqual(['IMM/Kalman','TCN']);
-    component.state={stage:'COMPLETE',active:false};
-    component.modelEnabled['IMM/Kalman']=false; component.modelEnabled['TCN']=false;
-    await component.run(); expect(starts[1].config.models).toEqual([]);
   });
   it('displays the selected shadow forecast only at its causal origin',()=>{
     component.receiveEvents([{type:'META',device_count:1,expected_observations:2,nodes:[{name:'west',latitude:0,longitude:0,radius:1000}]}]);
@@ -66,15 +65,6 @@ describe('Mobility launcher',()=>{
     component.previewModel='XGBoost'; component.refreshChart(); expect(component.mapForecast).toBeUndefined();
     expect(component.previewForecast).toBeUndefined();
     component.previewModel='TCN'; component.receiveEvents([{...row,time_ms:120000}]); expect(component.mapForecast).toBeUndefined();
-  });
-  it('keeps node-load choices separate from mobility comparison choices',async()=>{
-    component.strategy='random-walk'; component.loadModelEnabled.LSTM=true;
-    component.loadModelEnabled.TCN=true; component.loadProfile='candidate'; component.config.minutes=480;
-    await component.run();
-    expect(starts[0].config.loadModels).toEqual(['LSTM','TCN']);
-    expect(starts[0].config.loadEpochs).toBe(40);
-    expect(starts[0].config.models).toEqual(['IMM/Kalman','XGBoost','TCN']);
-    expect(starts[0].config.minutes).toBe(480);
   });
   it('matches retrospective truth only to the selected device and exact forecast target already received',()=>{
     const forecast={model:'HoldPosition',origin_ms:60000,target_ms:120000,latitude:0,longitude:0};
@@ -122,6 +112,32 @@ describe('Mobility launcher',()=>{
     component.pathWindowMinutes=0;component.refreshChart();expect(mapDevices(component.mapTracks,component.replayTime,component.pathWindowMinutes,mapProjection(component.mapNodes))[0].trail.length).toBe(21);
     component.followLatest();expect(mapDevices(component.mapTracks,component.replayTime,component.pathWindowMinutes,mapProjection(component.mapNodes))[0].trail.length).toBe(31);
     expect(component.observed).toBe(31);
+  });
+  it('shows issued candidate forecasts before promotion and keeps their evaluated history on rewind',()=>{
+    const f={model:'LSTM',origin_ms:60000,target_ms:120000,latitude:0,longitude:.001};
+    const row={type:'FRAME',device_id:0,time_ms:60000,latitude:0,longitude:0,sampled:true,
+      lifecycle:{serving:'HoldPosition',candidate:'v0001',state:'EVALUATING',candidate_forecast:f,evaluations:[]}} as unknown as MobilityLiveEvent;
+    component.receiveEvents([{type:'META',device_count:1,nodes:[{name:'west',latitude:0,longitude:0,radius:1000}]},row]);
+    component.previewModel='LSTM';component.refreshChart();expect(component.mapForecast?.model).toBe('LSTM');
+    component.receiveEvents([{...row,time_ms:120000,lifecycle:{...row.lifecycle!,candidate_forecast:undefined,
+      evaluations:[{model:'LSTM',model_version:'v0001',origin_ms:60000,target_ms:120000,position_error_m:7}]}} as MobilityLiveEvent]);
+    expect(component.mapForecast).toBeUndefined();expect(component.errorChartRows.length).toBe(1);
+    component.seekTime(60000);expect(component.mapForecast?.target_ms).toBe(120000);
+    expect(component.errorChartRows[0].target_ms).toBe(120000); // The shared graph applies replay-time filtering.
+    component.selectMapDevice(1);expect(component.errorChartRows).toEqual([]);
+  });
+  it('does not label collected observations as a completed run before audit finishes',()=>{
+    component.receiveState({id:'run',stage:'RUNNING',active:true});
+    component.receiveEvents([{type:'META',device_count:1,expected_observations:1},
+      {type:'FRAME',device_id:0,time_ms:60000,sampled:true,latitude:0,longitude:0}]);
+    expect(component.progress).toBe(100);expect(component.stageIndex).toBe(2);
+    component.receiveState({id:'run',stage:'AUDITING',active:true});expect(component.stageIndex).toBe(3);
+    component.receiveState({id:'run',stage:'COMPLETE',active:false});expect(component.stageIndex).toBe(4);
+  });
+  it('returns to Device 0 when a new run has fewer devices than the previous run',()=>{
+    component.receiveState({id:'old',stage:'COMPLETE',active:false});component.selectedDevice=14;
+    component.receiveState({id:'new',stage:'PREPARING',active:true});
+    expect(component.selectedDevice).toBe(0);expect(component.errorChartRows).toEqual([]);
   });
 });
 

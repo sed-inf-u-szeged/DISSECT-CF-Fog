@@ -9,6 +9,25 @@ from mobility_learning import displacement_to_gps, position_errors, fit_scaler
 from mobility_online_buffer import REFERENCE
 
 
+def verify_replayed_positions(model, windows, logged):
+    """Keep the 1 cm contract, retrying discrepancies at the online batch size.
+
+    Online inference uses one window. Batched BLAS/convolution kernels can
+    accumulate float32 products differently, especially on out-of-distribution
+    inputs. A batch mismatch is not accepted unless the same frozen model with
+    the original single-window shape reproduces the saved forecast within 1 cm.
+    """
+    anchors = [[w['anchor_latitude_deg'], w['anchor_longitude_deg']] for w in windows]
+    coords = displacement_to_gps(model.predict([w['x'] for w in windows]), anchors, REFERENCE)
+    logged = np.asarray(logged, dtype=float)
+    errors = position_errors(coords, logged)
+    for i in np.flatnonzero(errors >= .01):
+        single = displacement_to_gps(model.predict([windows[i]['x']]), [anchors[i]], REFERENCE)
+        errors[i] = position_errors(single, logged[i:i + 1])[0]
+    require(np.isfinite(errors).all() and np.all(errors < .01),
+            'Saved comparison model replay differs by >= 1 cm at the online batch size')
+
+
 def audit_comparison(child, tf):
     marker = child / 'comparison.json'
     if not marker.exists():
@@ -60,10 +79,8 @@ def audit_comparison(child, tf):
         rows = [p for p in predictions if (p['model'], p['model_version']) == key]
         require(rows and all(int(p['origin_ms']) >= version['training_cutoff_sim_ms'] for p in rows), 'Forecast before training')
         windows = [inputs[int(p['origin_ms'])] for p in rows]
-        coords = displacement_to_gps(model.predict([w['x'] for w in windows]),
-                                    [[w['anchor_latitude_deg'], w['anchor_longitude_deg']] for w in windows], REFERENCE)
         logged = np.array([[float(p['predicted_latitude_deg']), float(p['predicted_longitude_deg'])] for p in rows])
-        require(np.all(position_errors(coords, logged) < 0.01), 'Saved comparison model replay differs by >= 1 cm')
+        verify_replayed_positions(model, windows, logged)
     require(set(p['model'] for p in predictions) == set(methods), 'Unexpected comparison method')
     samples = {}
     with (child / 'mobility_samples.csv').open(encoding='utf-8', newline='') as f:

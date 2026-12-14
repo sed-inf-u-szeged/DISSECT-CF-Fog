@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 
-from audit_node_load_samples import HEADER as SAMPLE_HEADER, PHASE, require
+from audit_node_load_samples import HEADER as SAMPLE_HEADER, BYTE_COLUMNS, PHASE, require
 
 PREDICTION_HEADER = ["run_id", "node_id", "task", "model", "model_version", "target_metric", "unit",
                      "origin_sample_index", "last_input_time_ms", "origin_time_ms", "target_time_ms",
@@ -17,7 +17,7 @@ EVALUATION_HEADER = PREDICTION_HEADER + ["actual_sample_index", "actual_time_ms"
 def read_rows(path, header):
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
-        require(reader.fieldnames == header, "Wrong columns: " + path.name)
+        require(reader.fieldnames == header or (header == SAMPLE_HEADER and reader.fieldnames == header + BYTE_COLUMNS), "Wrong columns: " + path.name)
         result = list(reader)
     require(all(None not in row and None not in row.values() for row in result), "Malformed CSV row")
     return result

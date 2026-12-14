@@ -25,7 +25,7 @@ export function loadVersionsAt(node: LoadNode, time: number) {
       for (const [id,state] of states) if (state==='Active') states.set(id,'Ready');
     }
     const label: Record<string,string> = {TRAINING:'Training', TRAINED:'Evaluating', QUALIFIED:'Ready',
-      REJECTED:'Rejected', DEGRADED:'Degraded', PROMOTED:'Active'};
+      REJECTED:'Rejected', DEGRADED:'Degraded', PROMOTED:'Active', DESELECTED:'Ready'};
     if (label[e.event]) states.set(k,label[e.event]);
   }
   return node.versions.filter(v=>v.trained_at_ms<=time).map(v=>({ ...v,

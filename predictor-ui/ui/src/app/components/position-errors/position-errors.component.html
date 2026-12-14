@@ -1,0 +1,26 @@
+<section aria-label="Position prediction errors" [class.expanded]="expanded">
+  <div class="heading"><h3>Position errors · Device {{device}}</h3><span>60-second forecasts · metres ↓</span><button type="button" (click)="expanded=!expanded" [attr.aria-expanded]="expanded">{{expanded?'Restore chart size':'Expand chart'}}</button></div>
+  <p class="axis">Global preset: {{modelScope==='all'?'All recorded models':modelScope==='baselines'?'Task-specific baselines':modelScope}} · buttons below adjust visibility locally.</p>
+  <div class="controls"><span>Show models</span><button type="button" *ngFor="let model of methods" [style.color]="colors[model]" [class.muted]="hidden.has(model)" [attr.aria-pressed]="!hidden.has(model)" (click)="toggle(model)">{{model}}</button>
+    <label>Version<select aria-label="Position error version" [(ngModel)]="version" (ngModelChange)="refresh()"><option value="">All versions</option><option *ngFor="let v of versions" [value]="v">{{v}}</option></select></label>
+    <label>Chart range<select aria-label="Position error range" [(ngModel)]="minutes" (ngModelChange)="refresh()"><option [ngValue]="0">Whole history</option><option [ngValue]="30">Last 30 min</option><option [ngValue]="60">Last 60 min</option></select></label>
+  </div>
+  <ng-container *ngIf="view.rows.length && hidden.size<methods.length; else noErrors">
+    <div class="measure">Position error (m) · hover for values, or focus the chart and use ← / →</div>
+    <div class="plot" tabindex="0" role="group" aria-label="Inspect position errors by target time. Use arrow keys, Home or End." (mousemove)="inspectPointer($event)" (mouseleave)="focus=undefined" (blur)="focus=undefined" (keydown)="inspectKey($event)"><svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Position error over target simulation time">
+      <line *ngFor="let n of [0,1,2,3,4]" x1="0" x2="100" [attr.y1]="n*25" [attr.y2]="n*25" class="grid"/>
+      <ng-container *ngFor="let p of view.paths"><path *ngIf="!hidden.has(p.model)" [attr.d]="p.path" [attr.stroke]="colors[p.model]"/></ng-container>
+    </svg>
+    <ng-container *ngFor="let p of view.paths"><span *ngIf="p.last && !hidden.has(p.model)" class="dot" [style.left.%]="p.last.x" [style.top.%]="p.last.y" [style.background]="colors[p.model]" [title]="p.model+' · latest visible point'"></span></ng-container>
+    <ng-container *ngIf="focus as f"><span class="crosshair" [style.left.%]="f.x"></span><div class="error-tooltip" [class.align-right]="f.x>50" [style.left.%]="f.x"><strong>Target {{f.time/60000 | number:'1.2-2'}} min</strong><div *ngFor="let row of f.rows"><span [style.color]="colors[row.model]">{{row.model}}<small *ngIf="row.model_version"> · {{row.model_version}}</small></span><b>{{row.position_error_m | number:'1.2-2'}} m</b></div></div></ng-container>
+    <span *ngFor="let n of [0,1,2,3,4]" class="y" [style.bottom.%]="n*25">{{view.maximum*n/4 | number:'1.0-2'}}</span>
+    <span *ngFor="let n of [0,1,2,3]" class="x" [class.first]="n===0" [class.last]="n===3" [style.left.%]="n/3*100">{{(view.start+(view.end-view.start)*n/3)/60000 | number:'1.1-1'}}</span></div>
+    <p class="axis">Target simulation time (min)</p>
+  </ng-container>
+  <ng-template #noErrors><p class="empty">{{hidden.size>=methods.length?'All curves are hidden. Select a model above to show its errors.':view.hasHistory?'No evaluated targets in this range. Choose Whole history.':'Waiting for the first real target position. Errors appear after the forecast target is observed.'}}</p></ng-template>
+  <div class="heading"><strong>Model comparison</strong><span>Shared targets: {{view.shared}} · up to {{time/60000 | number:'1.2-2'}} min</span></div>
+  <div class="table-wrap"><table><thead><tr><th>Model</th><th>Latest error (m)</th><th>Latest target (min)</th><th>Shared targets</th><th>Mean error (m) ↓</th><th>RMSE (m) ↓</th></tr></thead><tbody>
+    <tr *ngFor="let row of view.stats"><td [style.color]="colors[row.model]">{{row.model}}</td><td>{{row.latest ? (row.latest.position_error_m | number:'1.2-2') : '—'}}</td><td>{{row.latest ? (row.latest.target_ms/60000 | number:'1.2-2') : '—'}}</td><td>{{row.count}}</td><td>{{row.mean===null ? '—' : (row.mean | number:'1.2-2')}}</td><td>{{row.rmse===null ? '—' : (row.rmse | number:'1.2-2')}}</td></tr>
+  </tbody></table></div>
+  <details><summary>How these scores are calculated</summary><p>Latest error is one evaluated prediction. Mean error and RMSE use only targets shared by every enabled method, within the selected version and up to replay time. Changing chart range or hiding a curve does not change these scores.</p><p>Curves show measured errors, not device paths. Only real targets already observed by replay time are scored. Baselines can appear before the first LSTM fit. Comparison models do not automatically replace the serving model.</p><p *ngIf="!view.shared">A shared comparison becomes available when all enabled methods have evaluated the same target. Earlier individual errors remain visible.</p></details>
+</section>

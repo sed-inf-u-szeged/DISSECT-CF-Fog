@@ -5,6 +5,8 @@ export type LoadChartRange = 'context' | 'forecast';
 export type LoadTimeAxis = 'absolute' | 'relative';
 export interface LoadChartFilters { actual: boolean; test: boolean; future: boolean; commonY: boolean; }
 export interface LoadCanvasPoint { x: number; y: number | null; time: number; isolated?: boolean; origin?: number; version?: string; lead?: number; }
+export const LOAD_HISTORY_MINUTES = 192;
+export const LOAD_FUTURE_MINUTES = 64;
 export const LOAD_CHART_COLORS = {actual:'#e8be6d', test:'#7185ef', future:'#ef5b7d'};
 
 // Coordinates change; saved origin/target identities and forecast values do not.

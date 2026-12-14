@@ -1,6 +1,7 @@
-"""Run-local adapter for the original standalone ARIMA(3,0,0) and LR.
+"""Run-local ARIMA(3,0,0), LR and fixed-period SeasonalNaive32 baselines.
 
-Every call fits 192 observed one-minute queue samples, then predicts 64 targets.
+Every call receives 192 observed one-minute queue samples and predicts 64 targets.
+SeasonalNaive32 repeats the final 32 observations without fitting a model.
 No global registry or cached weights. Negative queue forecasts are clipped to zero;
 raw values and convergence status are retained for inspection.
 """
@@ -11,9 +12,23 @@ import time
 
 def predict_baseline(method, values, origin):
     import numpy as np
+    if method not in ('ARIMA', 'LR', 'SeasonalNaive32') or len(values) != 192 or type(origin) is not int or origin < 191:
+        raise ValueError('Baselines require 192 past samples and a valid origin')
+    history = np.asarray(values, dtype=float)
+    if history.shape != (192,) or not np.isfinite(history).all() or (history < 0).any():
+        raise ValueError('History must contain finite, nonnegative past values')
+    if method == 'SeasonalNaive32':
+        started = time.perf_counter()
+        # Fixed ex-ante period for the synthetic 32-minute workload. At every
+        # issue time only the LAST 32 OBSERVED samples are repeated twice.
+        raw = np.tile(history[-32:], 2).tolist()
+        return dict(ok=True, usable=True,
+                    status={'status': 'seasonal-repeat', 'period_samples': 32,
+                            'period_source': 'FIXED_SCENARIO_BASELINE',
+                            'first_used_index': origin - 31, 'last_used_index': origin},
+                    values=raw, raw_values=list(raw), clipped_count=0,
+                    inference_ms=(time.perf_counter()-started)*1000)
     import pandas as pd
-    if method not in ('ARIMA', 'LR') or len(values) != 192 or origin < 191:
-        raise ValueError('Baselines require 192 past samples')
     scripts = Path(__file__).resolve().parent
     if not (scripts / 'predictor_models').is_dir():
         scripts = scripts.parent

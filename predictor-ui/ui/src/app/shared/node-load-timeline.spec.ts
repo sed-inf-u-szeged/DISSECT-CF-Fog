@@ -1,6 +1,8 @@
 import { fixture } from '../components/node-load-comparison/node-load-comparison.component.spec';
 import { LoadModel, LoadNode, NodeLoadRun } from './NodeLoadRun';
 import { buildLoadTimeline, buildLoadTimelineChart } from './node-load-timeline';
+import { controlQueueTimeline } from './control-queue-timeline';
+import { controlForecastCurve } from './control-forecast-curve';
 import { loadModelProgress } from './node-load-progress';
 const minute=60000;
 
@@ -19,6 +21,27 @@ describe('Single-clock rolling load timeline',()=> {
         expect(chart.minX).toBe(v.start/minute);expect(chart.maxX).toBe(v.end/minute);
       }
     }
+  });
+  it('plots the same samples and issued vector as Predictions for the selected controller model',()=> {
+    const time=297.23*minute, decisionTime=297*minute;
+    const selected=node.predictions.find(p=>p.model==='LSTM' && p.target_ms===300*minute)!;
+    const workload={status:'AVAILABLE',model:selected.model,version:selected.version,originMs:selected.origin_ms,
+      publishedAtMs:selected.origin_ms,selectedAtMs:decisionTime,targetMs:selected.target_ms,queuedBytes:selected.predicted_bytes};
+    const decision={atMs:decisionTime,workload};
+    const main=buildLoadTimeline(data,node,time);
+    const comparison=buildLoadTimelineChart(main,main.traces.find(r=>r.model===selected.model)!,false);
+    const curve=controlForecastCurve(data,node.node_id,decision,time);
+    const resource=controlQueueTimeline(node,data.interval_ms,decision,curve,[],time,192*minute);
+    expect(resource.start).toBe(main.start);expect(resource.end).toBe(main.end);
+    expect(resource.actual).toEqual(comparison.series[0].points);
+    expect(resource.earlier).toEqual(comparison.series[1].points);
+    expect(resource.future).toEqual(comparison.series[2].points);
+    expect(resource.target).toEqual({x:300,y:selected.predicted_bytes});
+    const mismatch={atMs:decisionTime,workload:{...workload,queuedBytes:selected.predicted_bytes+100}};
+    const single=controlForecastCurve(data,node.node_id,mismatch,time);
+    const fallback=controlQueueTimeline(node,data.interval_ms,mismatch,single,[],time,192*minute);
+    expect(fallback.target!.y).toBe(mismatch.workload.queuedBytes);
+    expect(fallback.earlier).toEqual([]);expect(fallback.future).toEqual([]);
   });
   it('moves identical saved target points from future to past without changing origin, version or value',()=> {
     const before=JSON.stringify(node.predictions);

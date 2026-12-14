@@ -1,3 +1,4 @@
+import {cityText} from '../../shared/node-control-display';
 import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, OnChanges, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -12,6 +13,9 @@ interface Point { time: number; value: number; group?: string; }
 })
 export class NodeLoadViewComponent implements OnChanges {
   @Input() data?: NodeLoadRun;
+  readonly city=cityText;
+  @Input() sharedNodeSelection=false;
+  @Input() modelScope='all';
   @Input() time = 0;
   @Input() endTime = 1;
   @Input() final = false;
@@ -47,7 +51,7 @@ export class NodeLoadViewComponent implements OnChanges {
   get hasTraining() { return Number.isFinite(this.firstTraining); }
   get hasSelections() { return !!this.node?.selections.length; }
   get learned() { return ['LSTM','TCN','GRU','PatchTST'].includes(this.method); }
-  get blockMethod() { return this.learned || this.method==='ARIMA' || this.method==='LR'; }
+  get blockMethod() { return this.learned || this.method==='ARIMA' || this.method==='LR' || this.method==='SeasonalNaive32'; }
   get view() {
     const key=JSON.stringify([this.nodeId,this.time,this.endTime,this.final,this.method,this.version,this.origin]);
     if (this.cache?.key===key) return this.cache.value;

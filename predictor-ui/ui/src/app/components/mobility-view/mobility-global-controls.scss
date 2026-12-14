@@ -1,0 +1,7 @@
+.global-context{flex:none;display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--color-foreground);border-bottom:1px solid #44454e;flex-wrap:wrap}.run-context{min-width:180px;margin-right:auto}.run-context strong{display:block;color:#ffd174;font-size:12px}.run-context span{display:block;color:#aeb8c9;font-size:10px;margin-top:5px;max-width:330px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.global-context label{display:flex;align-items:center;gap:8px;font-size:11px;color:#b8c1d1}.global-context select{font:inherit;padding:6px;max-width:240px}.scope-note{flex-basis:100%;font-size:10px;color:#aeb8c9}.navigation{min-height:40px}.filters{padding-block:7px;gap:10px}.filters label{font-size:11px}.content app-node-control{margin:0}.navigation app-button{font-size:11px}@media(max-width:850px){.global-context{gap:8px}.run-context{width:100%}.global-context select{max-width:200px}.scope-note{line-height:1.5}}@media(max-height:650px){.scope-note{display:none}.global-context{padding-block:6px}}
+
+.replay-timeline label strong{margin-left:8px;font-size:13px;font-weight:600}.navigation span{color:#b8c1d1}
+
+.filters app-checkbox-container {display:inline-flex; align-items:center; white-space:nowrap}
+.filters app-checkbox-container label {margin:0 6px 0 0; cursor:pointer; line-height:1.2}
+.filters app-checkbox-container input[type="checkbox"] {margin:0}

@@ -1,0 +1,42 @@
+{
+  "infrastructure": "hungary-cities",
+  "cityPlacement": "distributed",
+  "cityCoverageKm": 30,
+  "strategy": "nomadic",
+  "devices": 15,
+  "minutes": 120,
+  "drainMinutes": 1440,
+  "seed": 42,
+  "latitude": 47.73,
+  "longitude": 18.27,
+  "speedMin": 2,
+  "speedMax": 6,
+  "radius": 800,
+  "speed": 4.1,
+  "waypoints": [
+    [
+      0,
+      0
+    ],
+    [
+      1600,
+      0
+    ],
+    [
+      1600,
+      600
+    ],
+    [
+      0,
+      0
+    ]
+  ],
+  "repeatRoute": true,
+  "models": [],
+  "loadModels": [],
+  "loadProfile": "candidate",
+  "loadEpochs": 40,
+  "deviceWorkload": "constant",
+  "cityTrip": "sopron-szombathely-return",
+  "cityTripSpeed": 15
+}

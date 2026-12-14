@@ -1,55 +1,95 @@
-<div class="map-layout">
-  <nav class="node-picker" aria-label="Choose a city or node">
+<div class="map-layout" [class.linked-map]="linkedWorkspace">
+  <nav *ngIf="!linkedWorkspace" class="node-picker" aria-label="Choose a city or node">
     <strong>Nodes <span>{{nodes.length}}</span></strong>
-    <p>Click a node to inspect its coverage and load.</p>
+
+    <button type="button" class="overview-button" (click)="showGlobal()" [class.active]="viewMode==='global'">All {{nodes.length}} nodes</button>
     <div class="node-list">
       <button type="button" *ngFor="let n of orderedNodes" [attr.data-node]="n.name" [class.active]="n.name===selectedNode" [attr.aria-pressed]="n.name===selectedNode" (click)="activateNode(n.name)">
-        <span>{{city(n.name)}}</span><small>{{role(n)}} · {{connectionCount(n.name)}} connected</small>
+        <span>{{city(n.name)}}</span><small>{{role(n)}} · {{connectionCount(n.name)}} connected</small><small *ngIf="nodePrediction(n.name) as p">{{p.coverageKind==='NOT_APPLICABLE' ? 'No device coverage' : 'Predicted in ' + p.counts.ENTER + ' · out ' + p.counts.LEAVE}}</small>
       </button>
     </div>
   </nav>
   <section class="map-main" aria-label="Selected device or node detail">
     <div class="map-toolbar">
-      <div class="buttons" role="group" aria-label="Detail view">
+      <div class="buttons" role="group" aria-label="Detail view"><button type="button" (click)="showGlobal()" [class.active]="viewMode==='global'" [attr.aria-pressed]="viewMode==='global'">Global overview</button>
         <button type="button" (click)="showDevice()" [class.active]="viewMode==='device'" [attr.aria-pressed]="viewMode==='device'" aria-label="Show device detail">Device {{selectedDevice}} · path</button>
         <button type="button" (click)="showNode()" [disabled]="!node" [class.active]="viewMode==='node'" [attr.aria-pressed]="viewMode==='node'" aria-label="Show node coverage">{{node ? city(node.name) : 'Node'}} · coverage</button>
       </div>
-      <label *ngIf="viewMode==='device'">History <select aria-label="Map trail history" [ngModel]="pathMinutes" (ngModelChange)="pathMinutesChange.emit($event)"><option [ngValue]="10">Last 10 min</option><option [ngValue]="30">Last 30 min</option><option [ngValue]="0">Full observed path</option></select></label>
+      <div class="trail-controls">
+        <label *ngIf="viewMode==='global'">Paths
+          <select aria-label="Displayed paths" [ngModel]="trailSelection.mode" (ngModelChange)="setTrailMode($event)">
+            <option value="off">Off</option><option value="current">Current device</option>
+            <option value="custom">Choose devices</option><option value="all">All devices ({{trackIds.length}})</option>
+          </select>
+        </label>
+        <label *ngIf="viewMode==='device' || (viewMode==='global' && trailSelection.mode!=='off')">History
+          <select aria-label="Map trail history" [ngModel]="pathMinutes" (ngModelChange)="setHistory($event)">
+            <option [ngValue]="10">Last 10 min</option><option [ngValue]="30">Last 30 min</option><option [ngValue]="0">From start to replay time</option>
+          </select>
+        </label>
+      </div>
     </div>
+    <details class="trail-picker" open *ngIf="viewMode==='global' && trailSelection.mode==='custom'">
+      <summary>Choose paths · {{trailSelection.ids.length}} selected</summary>
+      <div class="trail-tools"><input type="search" aria-label="Find a path device" placeholder="Device ID" [(ngModel)]="trailSearch">
+        <button type="button" (click)="clearTrails()" [disabled]="!trailSelection.ids.length">Clear selection</button>
+      </div>
+      <div class="trail-choices">
+        <label *ngFor="let id of matchingIds; trackBy:trackId"><input type="checkbox" [attr.data-trail-device]="id" [checked]="trailSelection.ids.includes(id)" (change)="toggleTrail(id)">
+          D{{id}}</label>
+        <span *ngIf="!matchingIds.length">No matching device</span>
+      </div>
+    </details>
     <div class="reading-guide" *ngIf="viewMode==='device'; else nodeGuide">
       <span class="actual-key">● Observed position and path</span><span class="forecast-key" *ngIf="showForecast">◇ Predicted position</span><span *ngIf="retrospective">× Target actual · retrospective</span>
     </div>
-    <ng-template #nodeGuide><div class="reading-guide">Square = node · circles = last observed device positions · click a device to inspect its path.</div></ng-template>
+    <ng-template #nodeGuide><div class="reading-guide">Square = node · dot = last observed device position · dashed ring = fog access range<ng-container *ngIf="showDirection"> · arrow = recent observed direction</ng-container>. Click a node or device for details.</div></ng-template>
+    <div class="map-navigation" role="group" aria-label="Map navigation"><button type="button" (click)="zoom(.7)" aria-label="Zoom in">+</button><button type="button" (click)="zoom(1/.7)" aria-label="Zoom out">−</button><button type="button" (click)="resetView()">{{viewMode==='global' ? 'Fit network' : 'Fit view'}}</button><button type="button" *ngIf="viewMode==='global' && trailSelection.mode!=='off'" (click)="fitPaths()" [disabled]="!pathBounds.length">Fit paths</button><button type="button" (click)="pan(100,0)" aria-label="Pan west">←</button><button type="button" (click)="pan(-100,0)" aria-label="Pan east">→</button><button type="button" (click)="pan(0,100)" aria-label="Pan north">↑</button><button type="button" (click)="pan(0,-100)" aria-label="Pan south">↓</button><span>Drag to pan · Ctrl + wheel to zoom</span></div>
+    <p *ngIf="selectedControl as c" class="hint">Coverage forecasts were recorded at {{minutes(c.atMs)}} min. {{c.mobility.currentCount ? 'Targets may differ between devices; inspect the selected node for target times.' : 'No future mobility targets remain at this replay time.'}}</p>
+    <p *ngIf="viewMode==='global'" class="hint">{{devices.length}} / {{tracks.length}} devices have recorded positions · {{disconnectedCount}} disconnected. Connections follow recorded device assignments.</p>
     <div class="time-summary" *ngIf="viewMode==='device' && device as d">
       <span>Observed <b>{{minutes(d.observation.time_ms)}} min</b></span>
       <ng-container *ngIf="visibleForecast as p"><span>Issued <b>{{minutes(p.origin_ms)}} min</b></span><span>Target <b>{{minutes(p.target_ms)}} min · +{{(p.target_ms-p.origin_ms)/1000}} s</b></span><span>{{p.model}} {{p.model_version}}</span></ng-container>
     </div>
+    <p *ngIf="truthRequested && visibleForecast && retrospective" class="hint">× Retrospective target · visual reference only; excluded from replay scores.</p>
+    <details *ngIf="truthRequested && visibleForecast" class="hint"><summary>About the target reference</summary><p>The target is a recorded later observation, shown only in the device path view. It is not available to the predictor at issue time and is not included in scores until replay reaches its target time.</p></details>
     <div *ngIf="truthOutside" class="target-notice"><span>× Target actual is outside this view · retrospective</span><button type="button" class="primary" (click)="fitTruth()">Fit target actual</button></div>
     <div class="map-canvas">
-      <svg viewBox="0 0 1000 540" role="group" [attr.aria-label]="viewMode==='device' ? 'Device '+selectedDevice+' observed path and issued prediction' : city(selectedNode)+' coverage and observed devices'">
-        <rect width="1000" height="540" class="background"/>
-        <g class="grid" aria-hidden="true"><path d="M0,135H1000M0,270H1000M0,405H1000M250,0V540M500,0V540M750,0V540"/></g>
+      <svg #mapCanvas tabindex="0" (keydown)="keyPan($event)" (wheel)="wheelZoom($event)" (pointerdown)="startPan($event)" (pointermove)="movePan($event)" (pointerup)="endPan()" (pointercancel)="endPan()" [attr.viewBox]="'0 0 '+viewport.width+' '+viewport.height" role="group" [attr.aria-label]="viewMode==='device' ? 'Device '+selectedDevice+' observed path and issued prediction' : viewMode==='global' ? 'All nodes, coverage and observed devices' : city(selectedNode)+' coverage and observed devices'">
+        <rect width="100%" height="100%" class="background"/>
+        <g class="grid" aria-hidden="true"><path [attr.d]="gridPath"/></g>
+        <g aria-hidden="true" *ngIf="viewMode!=='device'">
+          <ng-container *ngFor="let n of renderedNodes; trackBy:trackNode">
+            <polygon *ngIf="n.outline && (viewMode==='global' || n.node.name===selectedNode)"
+              class="coverage" [class.chosen]="n.node.name===selectedNode" [attr.points]="n.outline"/>
+          </ng-container>
+        </g>
+        <g class="trails" [class.multiple]="paths.length>1" [attr.transform]="trailTransform" aria-hidden="true">
+          <g *ngFor="let trail of paths; trackBy:trackDevice" [attr.data-trail-id]="trail.id" [class.inspected]="highlightDevice(trail.id)">
+            <path *ngFor="let piece of trail.pieces; trackBy:trackPiece" [attr.d]="piece.d"/>
+          </g>
+        </g>
         <ng-container *ngFor="let n of renderedNodes; trackBy:trackNode">
-          <polygon *ngIf="viewMode==='node' && n.node.name===selectedNode && n.outline" class="coverage" [attr.points]="n.outline"/>
-          <g *ngIf="onScreen(n.point)" [attr.transform]="'translate('+n.point.x+','+n.point.y+')'" class="node" [class.chosen]="n.node.name===selectedNode" aria-hidden="true">
-            <rect x="-5" y="-5" width="10" height="10" [attr.fill]="nodeColor"/>
-            <text y="24" text-anchor="middle">{{city(n.node.name)}}{{role(n.node)==='Cloud' ? ' · cloud' : ''}}</text>
+          <g *ngIf="onScreen(n.point)" [attr.transform]="'translate('+n.point.x+','+n.point.y+')'" class="node" [class.chosen]="n.node.name===selectedNode" role="button" tabindex="0" [attr.aria-pressed]="n.node.name===selectedNode" [attr.aria-label]="'Inspect '+city(n.node.name)" (click)="activateNode(n.node.name)" (keydown.enter)="activateNode(n.node.name)" (keydown.space)="activateNode(n.node.name);$event.preventDefault()">
+            <rect class="node-hit" x="-16" y="-16" width="32" height="32" fill="transparent" aria-hidden="true"/>
+            <circle class="node-key-focus" r="10" aria-hidden="true"/>
+            <rect class="node-symbol" x="-3.5" y="-3.5" width="7" height="7" rx="1.5" [attr.fill]="nodeColor"/>
+            <text class="node-name" y="21" text-anchor="middle">{{city(n.node.name)}}{{role(n.node)==='Cloud' ? ' · cloud' : ''}}</text>
           </g>
         </ng-container>
-        <g *ngIf="showPaths && viewMode==='device'" class="trails" aria-hidden="true"><polyline *ngFor="let d of renderedDevices; trackBy:trackDevice" [attr.points]="d.path"/></g>
-        <g class="label-leaders" aria-hidden="true"><path *ngFor="let label of deviceLabels" [attr.d]="'M'+label.anchor.x+','+label.anchor.y+'L'+label.leader.x+','+label.leader.y"/></g>
-        <g *ngFor="let d of renderedDevices; trackBy:trackDevice" [attr.transform]="'translate('+d.point.x+','+d.point.y+')'" class="device" [class.chosen]="d.id===selectedDevice"
-          role="button" tabindex="0" [attr.aria-label]="'Inspect device '+d.id+' or choose nearby devices, observed '+minutes(d.observation.time_ms)+' minutes'" [attr.data-device]="d.id"
+        <g class="label-leaders" aria-hidden="true"><path *ngFor="let label of otherLabels" [attr.d]="'M'+label.anchor.x+','+label.anchor.y+'L'+label.leader.x+','+label.leader.y"/></g>
+        <g *ngFor="let d of renderedDevices; trackBy:trackDevice" [attr.transform]="'translate('+d.point.x+','+d.point.y+')'" class="device" [class.chosen]="highlightDevice(d.id)"
+          role="button" tabindex="0" [attr.aria-label]="'Inspect device '+d.id+' or choose nearby devices, observed '+minutes(d.observation.time_ms)+' minutes'" [attr.data-device]="d.id" [attr.aria-pressed]="highlightDevice(d.id)"
           (click)="inspectMarker(d.id)" (keydown.enter)="inspectMarker(d.id)" (keydown.space)="inspectMarker(d.id);$event.preventDefault()">
           <title>Device {{d.id}} · observed {{minutes(d.observation.time_ms)}} min · {{connectionName(d.observation.current_node)}}</title>
-          <circle class="device-hit" r="14" fill="transparent"/>
-          <circle class="device-halo" r="8" fill="#ffd174"/>
-          <circle class="device-dot" r="5" fill="#ffd174"/>
+          <circle class="device-hit" r="15" fill="transparent"/>
+          <circle class="device-halo" r="6" fill="#ffd174"/>
+          <circle class="device-dot" r="3.5" fill="#ffd174"/><path *ngIf="showDirection && d.direction" class="direction-arrow" [attr.d]="directionPath(d)"/>
         </g>
-        <g *ngFor="let label of deviceLabels" class="device-label" [class.chosen]="label.ids.includes(selectedDevice)" role="button" tabindex="0"
+        <g *ngFor="let label of otherLabels" class="device-label" [class.chosen]="highlightDevice(selectedDevice) && label.ids.includes(selectedDevice)" role="button" tabindex="0"
           [attr.data-device-label]="label.key" [attr.aria-label]="label.ids.length===1 ? 'Inspect device '+label.ids[0] : 'Choose among '+label.ids.length+' nearby devices'"
           (click)="inspectLabel(label)" (keydown.enter)="inspectLabel(label)" (keydown.space)="inspectLabel(label);$event.preventDefault()">
-          <title>{{label.ids.length===1 ? 'Device '+label.ids[0]+' · click to inspect path' : 'Nearby devices · click to choose a device'}}</title>
+          <title>{{label.ids.length===1 ? 'Device '+label.ids[0]+' · click for details' : 'Nearby devices · click to choose a device'}}</title>
           <rect [attr.x]="label.x" [attr.y]="label.y" [attr.width]="label.width" [attr.height]="label.height" rx="4"/>
           <text [attr.x]="label.x+8" [attr.y]="label.y+18">{{label.text}}</text>
         </g>
@@ -59,34 +99,46 @@
           <text [attr.x]="predicted.x+13" [attr.y]="predicted.y-13">{{coincident ? 'Observed + predicted' : 'Predicted'}}</text>
         </g>
         <g *ngIf="retrospective" class="truth" fill="none" aria-label="Retrospective target observation"><path class="truth-outline" [attr.d]="'M'+(retrospective.x-7)+','+(retrospective.y-7)+'l14,14m0,-14l-14,14'"/><path [attr.d]="'M'+(retrospective.x-7)+','+(retrospective.y-7)+'l14,14m0,-14l-14,14'"/></g>
-        <g class="scale" aria-hidden="true"><path [attr.d]="'M25,511v7h'+scaleBar.pixels+'v-7'"/><text x="25" y="500">≈ {{scaleBar.label}}</text><text x="970" y="28" text-anchor="end">N ↑</text></g>
+        <ng-container *ngIf="focusedLabel as label">
+          <g class="focus-mark" [attr.data-focus-device]="selectedDevice" aria-hidden="true">
+            <path [attr.d]="'M'+label.anchor.x+','+label.anchor.y+'L'+label.leader.x+','+label.leader.y"/>
+            <g [attr.transform]="'translate('+label.anchor.x+','+label.anchor.y+')'"><circle class="underlay" r="8"/><circle r="8"/></g>
+          </g>
+          <g class="device-label focus-tag" role="button" tabindex="0" [attr.data-device-label]="label.key" [attr.aria-label]="'Inspect device '+selectedDevice"
+            (click)="activateDevice(selectedDevice)" (keydown.enter)="activateDevice(selectedDevice)" (keydown.space)="activateDevice(selectedDevice);$event.preventDefault()">
+            <rect [attr.x]="label.x" [attr.y]="label.y" [attr.width]="label.width" [attr.height]="label.height" rx="4"/>
+            <text [attr.x]="label.x+8" [attr.y]="label.y+18">D{{selectedDevice}}</text>
+          </g>
+        </ng-container>
+        <g class="scale" aria-hidden="true"><path [attr.d]="'M25,'+(viewport.height-29)+'v7h'+scaleBar.pixels+'v-7'"/><text x="25" [attr.y]="viewport.height-40">≈ {{scaleBar.label}}</text><text [attr.x]="viewport.width-22" y="26" text-anchor="end">N ↑</text></g>
       </svg>
       <p class="empty" *ngIf="viewMode==='device' && !device">Device {{selectedDevice}} has no recorded position at this time.</p>
     </div>
     <div class="map-foot" *ngIf="viewMode==='device'; else coverageFoot">
       <span *ngIf="device as d">Connection: <button type="button" [disabled]="!knownNode(d.observation.current_node)" (click)="activateNode(d.observation.current_node)">{{connectionName(d.observation.current_node)}}</button></span>
-      <span>View fits the observed path and issued forecast.</span>
+
     </div>
-    <ng-template #coverageFoot><div class="map-foot">{{visibleDevices}} observed devices. Yellow labels link to unchanged positions; crowded markers open a device list.<button type="button" (click)="chooseVisibleDevice()" [disabled]="!visibleDevices">Choose device ({{visibleDevices}})</button></div></ng-template>
+    <ng-template #coverageFoot><div class="map-foot">{{visibleDevices}} observed devices. A coral ring marks the selected device. Click overlapping devices to choose one.<button type="button" (click)="chooseVisibleDevice()" [disabled]="!visibleDevices">Choose device ({{visibleDevices}})</button></div></ng-template>
     <div class="device-picker" *ngIf="pickerDevices.length" role="group" aria-label="Choose a nearby device">
       <div><strong>Choose device · {{pickerDevices.length}}</strong><button type="button" (click)="pickerIds=[]">Close list</button></div>
       <div class="picker-options"><button type="button" *ngFor="let d of pickerDevices; trackBy:trackDevice" (click)="activateDevice(d.id)" [class.active]="d.id===selectedDevice">Device {{d.id}}<small>{{minutes(d.observation.time_ms)}} min · {{connectionName(d.observation.current_node)}}</small></button></div>
     </div>
     <p *ngIf="truthRequested && viewMode==='node'" class="hint">Target actual is shown in <button type="button" (click)="showDevice()">Device {{selectedDevice}} · path</button>. Coverage shows current observed devices only.</p>
     <p *ngIf="coincident && showForecast && viewMode==='device'" class="hint">The prediction overlaps the current position. This does not mean its future error is zero.</p>
-    <p *ngIf="truthRequested && viewMode==='device' && !retrospective" class="hint">{{visibleForecast ? 'No recorded observation matches this forecast target yet.' : 'No current forecast target is available for this device and method.'}}</p>
+    <p *ngIf="truthRequested && viewMode==='device' && visibleForecast && !retrospective" class="hint">{{visibleForecast ? 'No recorded observation matches this forecast target yet.' : 'No current forecast target is available for this device and method.'}}</p>
   </section>
-  <aside class="node-detail" aria-label="Selected node load summary">
+  <aside *ngIf="!linkedWorkspace" class="node-detail" aria-label="Selected node load summary">
     <ng-container *ngIf="node as n">
       <strong>{{city(n.name)}} · {{role(n)}}</strong><p>Selected node · aggregate load</p>
-      <div class="stats" *ngIf="load as l; else noLoad"><div><span>Queued data (bytes)</span><b>{{l.waiting_assignment_bytes | number:'1.0-2'}}</b></div><div><span>Running tasks</span><b>{{l.running_tasks}}</b></div><div><span>Completed tasks</span><b>{{l.completed_tasks}}</b></div></div>
+      <div class="stats" *ngIf="load as l; else noLoad"><div><span>Queued data (bytes)</span><b>{{l.waiting_assignment_bytes | number:'1.0-2'}}</b></div><div><span>Running tasks</span><b>{{l.running_tasks}}<small>{{taskBytesLabel(l.running_task_bytes)}}{{l.running_task_bytes===undefined ? '' : ' in progress'}}</small></b></div><div><span>Completed tasks · total</span><b>{{l.completed_tasks}}<small>{{taskBytesLabel(l.completed_task_bytes)}}</small></b></div></div>
       <ng-template #noLoad><p>No node snapshot available at this time.</p></ng-template>
       <p *ngIf="load">Observed at {{minutes(loadTime ?? time)}} min</p>
       <button type="button" class="primary" (click)="viewLoad.emit()">View load forecasts ↓</button>
-      <div class="connected-devices"><strong>Connected devices · {{connected.length}}</strong><p>Click a device to inspect its path.</p>
-        <button type="button" *ngFor="let d of connected" [attr.data-connected-device]="d.id" (click)="activateDevice(d.id)" [class.active]="d.id===selectedDevice">Device {{d.id}}</button>
-        <p *ngIf="!connected.length">No recorded device connection.</p>
+      <div class="connected-devices"><strong>Connected devices · {{connected.length}}</strong><label class="device-search">Find device<input type="search" [(ngModel)]="connectedSearch" placeholder="Device ID" aria-label="Search connected devices"></label><div class="connected-list" tabindex="0" role="region" aria-label="Connected devices, scroll to view all">
+        <button type="button" *ngFor="let d of filteredConnected" [attr.data-connected-device]="d.id" (click)="activateDevice(d.id)" [class.active]="d.id===selectedDevice">Device {{d.id}}</button>
+        <p *ngIf="!connected.length">No recorded device connection.</p><p *ngIf="connected.length && !filteredConnected.length">No matching device.</p></div>
       </div>
+      <div *ngIf="selectedControl as c" class="prediction-summary"><strong>Predicted coverage</strong><p *ngIf="c.mobility.coverageKind==='NOT_APPLICABLE';else fogPrediction">Not applicable to the cloud.</p><ng-template #fogPrediction><p>Entering {{c.mobility.counts.ENTER}} · leaving {{c.mobility.counts.LEAVE}}<br>Staying {{c.mobility.counts.STAY}} · uncertain {{c.mobility.counts.UNCERTAIN}}</p><p>Decision {{minutes(c.atMs)}} min · target {{c.mobility.targetFromMs===null?'unavailable':minutes(c.mobility.targetFromMs)+'–'+minutes(c.mobility.targetToMs!)+' min'}}</p><p>{{c.mobility.expectedConnectionArrivals}} expected connection arrivals used for control. These are forecasts, not observed handovers.</p></ng-template></div>
       <details><summary>Coverage details</summary><p>{{hasCoverage(n) ? 'Configured radius: '+(n.radius/1000)+' km.' : 'No device-access coverage circle.'}}</p><p *ngIf="hasCoverage(n)">{{inside.length}} devices inside coverage. Coverage alone does not mean connection.</p><p>Counts use the latest observation available for each device at the replay time.</p></details>
     </ng-container>
   </aside>

@@ -4,10 +4,13 @@
             <span class="title">DISSECT-CF-Fog Predictor UI</span>
         </div>
         <div end style="padding-right: 16px; display: flex; gap: 8px;">
-            <app-button color="normal" [disabled]="mobilityJobActive" (click)="configureMobility()">New mobility run</app-button>
-            <app-button color="normal" [disabled]="openingMobility || mobilityJobActive" (click)="openMobilityResults()">{{ openingMobility ? 'Opening…' : 'Open mobility results' }}</app-button>
+            <app-button color="normal" [disabled]="mobilityJobActive || openingMobility || !!resultLoadingText" (click)="configureMobility()">New simulation</app-button>
+            <app-button color="normal" [disabled]="openingMobility || mobilityJobActive || !!resultLoadingText" (click)="openMobilityResults()">{{ openingMobility ? 'Opening…' : 'Open results' }}</app-button>
+            <app-application-settings></app-application-settings>
         </div>
     </app-toolbar>
+
+    <div *ngIf="resultLoadingText" role="status" aria-live="polite" style="padding: 12px 20px;">{{ resultLoadingText }}…</div>
 
     <app-mobility-launcher *ngIf="mobilityControlsOpen" (started)="mobilityRun = undefined" (dismissed)="mobilityControlsOpen = false"></app-mobility-launcher>
     <app-mobility-view *ngIf="mobilityRun && !mobilityControlsOpen" [run]="mobilityRun"></app-mobility-view>

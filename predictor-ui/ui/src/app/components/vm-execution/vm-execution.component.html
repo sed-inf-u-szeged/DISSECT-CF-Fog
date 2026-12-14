@@ -1,0 +1,76 @@
+<ng-template #taskMeter let-v let-e="execution">
+ <ng-container *ngIf="v.task as t">
+  <ng-container *ngIf="t.completedAtMs!=null;else checkpoint">
+   <div class="work-meter"><div class="meter-caption"><span>Completion recorded</span><b>100%</b></div>
+    <div class="meter-track"><progress max="1" value="1" [attr.aria-label]="'VM '+v.id+' confirmed task completion'"></progress></div><small>{{minutes(t.completedAtMs)}} · task journal</small></div>
+  </ng-container>
+  <ng-template #checkpoint>
+  <ng-container *ngIf="t.progress != null;else missingWork">
+   <div *ngIf="{value:estimate(v,e,replayTime)} as preview" class="work-meter">
+    <div *ngIf="preview.value != null;else measured" class="meter-caption">
+     <span>{{preview.value < 1 ? 'Estimated work at allocated CPU rate' : 'Estimated duration reached'}}</span>
+     <b *ngIf="preview.value < 1">{{100*preview.value | number:'1.0-1'}}%</b>
+    </div>
+    <ng-template #measured><div class="meter-caption"><span>Measured work</span><b>{{100*t.progress | number:'1.0-1'}}%</b></div></ng-template>
+    <div class="meter-track">
+     <span *ngIf="preview.value != null" class="estimated-fill" [style.width.%]="100*preview.value" aria-hidden="true"></span>
+     <progress max="1" [value]="t.progress" [attr.aria-label]="'VM '+v.id+' current task compute progress'" [attr.aria-valuetext]="(100*t.progress | number:'1.0-1')+'% measured'"></progress>
+    </div>
+    <small><ng-container *ngIf="preview.value != null">Measured {{100*t.progress | number:'1.0-1'}}% · </ng-container>Checkpoint {{minutes(t.accountedAtMs)}}<ng-container *ngIf="t.progress===0 && t.accountedAtMs===t.startedAtMs"> · task start</ng-container></small>
+    <small *ngIf="preview.value === 1" class="estimate-caption">Waiting for the next task record</small>
+   </div>
+  </ng-container>
+  <ng-template #missingWork><small>Work progress was not recorded at this checkpoint.</small></ng-template>
+  </ng-template>
+ </ng-container>
+</ng-template>
+<ng-template #previousTask let-v>
+ <small *ngIf="v.previousTask as previous" class="previous-task">Previous task · {{bytes(previous.inputBytes)}} · started {{minutes(previous.startedAtMs)}} · {{previous.completedAtMs!=null?'completed':'last seen'}} {{minutes(previous.completedAtMs ?? previous.lastSeenAtMs)}}</small>
+</ng-template>
+<section *ngIf="compact" class="vm-compact" aria-label="Node VM task progress">
+ <h3>VM task progress</h3>
+ <ng-container *ngIf="execution as e;else noCheckpoint">
+  <small>{{workingCount}} working at snapshot {{minutes(e.atMs)}}</small>
+  <div *ngIf="e.instances.length" class="vm-mini-list">
+    <ng-container *ngFor="let v of instances; trackBy:trackVm">
+      <ng-container *ngTemplateOutlet="vmRow;context:{$implicit:v}"></ng-container>
+    </ng-container>
+  </div>
+  <small *ngIf="!e.instances.length">No compute VM instances recorded at this node.</small>
+ </ng-container>
+ <ng-template #noCheckpoint><small>VM task checkpoints unavailable at this time.</small></ng-template>
+ <ng-template #vmRow let-v>
+  <div class="vm-mini" [attr.data-vm-id]="v.id">
+   <strong>VM {{v.id}}</strong><span>{{status(v)}}</span>
+   <ng-container *ngIf="v.task as t;else noTaskData">
+     <small>Compute task · process {{t.inputBytes | number:'1.0-0'}} input bytes · started {{minutes(t.startedAtMs)}}</small>
+     <ng-container *ngTemplateOutlet="taskMeter;context:{$implicit:v,execution:execution}"></ng-container>
+   </ng-container>
+   <ng-template #noTaskData><small>{{v.busy?'Task details unavailable':'No active task'}}</small></ng-template>
+   <small>{{v.applicationId}}<ng-container *ngIf="v.hostIndex!=null"> · host {{v.hostIndex}}</ng-container><ng-container *ngIf="v.allocated as a"> · {{memory(a.memoryBytes)}}</ng-container></small>
+   <ng-container *ngTemplateOutlet="previousTask;context:{$implicit:v}"></ng-container>
+  </div>
+ </ng-template>
+</section>
+<section *ngIf="!compact" class="vm-section" aria-label="VM execution at recorded snapshot">
+ <h3>VM execution <span>Current task · recorded compute work</span></h3>
+ <ng-container *ngIf="execution as e;else unavailable">
+  <p>Snapshot {{minutes(e.atMs)}}. Solid fill shows work measured at the checkpoint. Stripes estimate subsequent work assuming the task receives the VM's allocated CPU rate. Each task starts its own bar.</p>
+  <div class="vm-scroll" tabindex="0" role="region" aria-label="Compute VM tasks, scroll to view all VMs">
+   <table><thead><tr><th>Compute VM / application</th><th>Host / allocation</th><th>State</th><th>Current task</th><th>Compute progress</th></tr></thead><tbody>
+    <tr *ngFor="let v of e.instances;trackBy:trackVm"><td>VM {{v.id}}<small>{{v.applicationId}}</small></td>
+     <td>{{v.hostIndex===null?'No host':'Host '+v.hostIndex}}<small *ngIf="v.allocated as a">{{a.cores | number:'1.0-2'}} cores · {{memory(a.memoryBytes)}}</small></td>
+     <td>{{status(v)}}<small>{{v.state}}</small></td>
+     <td><ng-container *ngIf="v.task as t;else noTask">{{bytes(t.inputBytes)}} input<small>Started {{minutes(t.startedAtMs)}}</small><small>{{t.registered?'Registered for compute':'Not registered for compute'}}</small></ng-container><ng-template #noTask>{{v.busy?'Task details unavailable':'No active task'}}</ng-template><ng-container *ngTemplateOutlet="previousTask;context:{$implicit:v}"></ng-container></td>
+     <td class="progress-cell"><ng-container *ngIf="v.task as t;else idle"><ng-container *ngTemplateOutlet="taskMeter;context:{$implicit:v,execution:e}"></ng-container><small *ngIf="t.progress!=null">Measured work {{t.initialWork-t.remainingWork | number:'1.0-3'}} / {{t.initialWork | number:'1.0-3'}}</small></ng-container><ng-template #idle>—</ng-template></td>
+    </tr>
+   </tbody></table>
+   <p *ngIf="!e.instances.length">No compute VM instances recorded at this snapshot.</p>
+  </div>
+  <details><summary>Host resources and broker</summary><p>Hosts supply CPU and memory. Compute VMs process task input; the broker coordinates work and is listed separately.</p>
+   <div class="host-scroll"><table><thead><tr><th>Host</th><th>State</th><th>Total cores / memory</th><th>Free cores / memory</th><th>Available including reservations</th></tr></thead><tbody><tr *ngFor="let h of e.hosts"><td>{{h.index}}</td><td>{{h.state}}</td><td>{{h.total.cores | number:'1.0-2'}} / {{memory(h.total.memoryBytes)}}</td><td>{{h.free.cores | number:'1.0-2'}} / {{memory(h.free.memoryBytes)}}</td><td>{{h.available.cores | number:'1.0-2'}} / {{memory(h.available.memoryBytes)}}</td></tr></tbody></table></div>
+   <p *ngIf="e.broker as b">Broker VM {{b.id}} · {{status(b)}} · {{b.state}}<ng-container *ngIf="b.allocated as a"> · {{a.cores | number:'1.0-2'}} cores · {{memory(a.memoryBytes)}}</ng-container></p><p *ngIf="!e.broker">No broker instance recorded at this snapshot.</p>
+  </details>
+ </ng-container>
+ <ng-template #unavailable><p>Per-VM execution was not recorded or is unconfirmed at this replay time.</p></ng-template>
+</section>
