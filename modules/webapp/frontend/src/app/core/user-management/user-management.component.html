@@ -1,11 +1,11 @@
 <div class="user-management">
   <div class="toolbar">
-    <mat-form-field appearance="outline" class="search-field">
+    <mat-form-field appearance="outline" subscriptSizing="dynamic" class="search-field">
       <mat-icon matPrefix>search</mat-icon>
       <input matInput placeholder="Search email, university or role" maxlength="100" aria-label="Search users" [formControl]="searchForm.get('search')">
     </mat-form-field>
 
-    <button mat-raised-button color="primary" type="button" (click)="toggleCreatePanel()">
+    <button mat-raised-button color="primary" class="create-user-button" type="button" (click)="toggleCreatePanel()">
       {{ createPanelOpen ? 'Close' : 'Create user' }}
     </button>
   </div>
@@ -61,7 +61,7 @@
     <div class="table-container" role="region" aria-label="User table, scroll horizontally for more columns" tabindex="0">
     <table mat-table [dataSource]="loadingUsers ? [] : users" matSort
       [matSortActive]="sortField" [matSortDirection]="sortDirection" matSortDisableClear
-      (matSortChange)="onSort($event)" class="mat-elevation-z2">
+      (matSortChange)="onSort($event)" class="users-table">
 
       <!-- Email Column -->
       <ng-container matColumnDef="email">
@@ -79,7 +79,7 @@
   <ng-container matColumnDef="simulationsRun">
     <th mat-header-cell *matHeaderCellDef mat-sort-header>Simulations Run</th>
     <td mat-cell *matCellDef="let user">
-      <input type="number" [ngModel]="user.simulationsRun" (ngModelChange)="editUser(user, 'simulationsRun', $event)" />
+      <input class="quota-input" type="number" aria-label="Simulations run" [ngModel]="user.simulationsRun" (ngModelChange)="editUser(user, 'simulationsRun', $event)" />
     </td>
   </ng-container>
 
@@ -87,7 +87,7 @@
   <ng-container matColumnDef="maxSimulations">
     <th mat-header-cell *matHeaderCellDef mat-sort-header>Max Simulations</th>
     <td mat-cell *matCellDef="let user">
-      <input type="number" [ngModel]="user.maxSimulations" (ngModelChange)="editUser(user, 'maxSimulations', $event)" />
+      <input class="quota-input" type="number" aria-label="Max simulations" [ngModel]="user.maxSimulations" (ngModelChange)="editUser(user, 'maxSimulations', $event)" />
     </td>
   </ng-container>
 
@@ -95,7 +95,7 @@
   <ng-container matColumnDef="totalRuntime">
     <th mat-header-cell *matHeaderCellDef mat-sort-header>Total Runtime (s)</th>
     <td mat-cell *matCellDef="let user">
-      <input type="number" [ngModel]="user.totalRuntime" (ngModelChange)="editUser(user, 'totalRuntime', $event)" />
+      <input class="quota-input" type="number" aria-label="Total runtime in seconds" [ngModel]="user.totalRuntime" (ngModelChange)="editUser(user, 'totalRuntime', $event)" />
     </td>
   </ng-container>
 
@@ -103,7 +103,7 @@
   <ng-container matColumnDef="maxRuntime">
     <th mat-header-cell *matHeaderCellDef mat-sort-header>Max Runtime (s)</th>
     <td mat-cell *matCellDef="let user">
-      <input type="number" [ngModel]="user.maxRuntime" (ngModelChange)="editUser(user, 'maxRuntime', $event)" />
+      <input class="quota-input" type="number" aria-label="Max runtime in seconds" [ngModel]="user.maxRuntime" (ngModelChange)="editUser(user, 'maxRuntime', $event)" />
     </td>
   </ng-container>
 
@@ -111,14 +111,14 @@
   <ng-container matColumnDef="resetPeriod">
     <th mat-header-cell *matHeaderCellDef mat-sort-header>Reset Period (days)</th>
     <td mat-cell *matCellDef="let user">
-      <input type="number" [ngModel]="user.resetPeriod" (ngModelChange)="editUser(user, 'resetPeriod', $event)" />
+      <input class="quota-input" type="number" aria-label="Reset period in days" [ngModel]="user.resetPeriod" (ngModelChange)="editUser(user, 'resetPeriod', $event)" />
     </td>
   </ng-container>
 
   <!-- Last Reset Column -->
   <ng-container matColumnDef="lastReset">
     <th mat-header-cell *matHeaderCellDef mat-sort-header>Last Reset</th>
-    <td mat-cell *matCellDef="let user">{{ user.lastReset | date:'medium' }}</td>
+    <td mat-cell *matCellDef="let user">{{ user.lastReset | date:'yyyy-MM-dd HH:mm' }}</td>
   </ng-container>
 
       <!-- Role Column -->
