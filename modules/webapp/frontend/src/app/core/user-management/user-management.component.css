@@ -3,21 +3,30 @@
 }
 
 .toolbar {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 12px;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
+  align-items: start;
   margin-bottom: 16px;
 }
 
 .search-field {
-  flex: 1 1 320px;
-  min-width: 220px;
+  min-width: 0;
+  width: 100%;
 }
 
 .create-user-button {
   height: 56px;
+}
+
+@media (max-width: 480px) {
+  .toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .create-user-button {
+    justify-self: end;
+  }
 }
 
 .create-form {
